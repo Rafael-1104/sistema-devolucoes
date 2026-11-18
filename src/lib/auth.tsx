@@ -86,6 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const ultimaAtividadeRef = useRef(Date.now());
   const encerrandoSessaoRef = useRef(false);
   const autenticandoRef = useRef(false);
+  const usuarioAutenticadoIdRef = useRef<string | null | undefined>(undefined);
 
   const limparTimersInatividade = useCallback(() => {
     if (timeoutRef.current !== null) {
@@ -156,27 +157,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let ativo = true;
+    let inicializacaoConcluida = false;
+    let sessaoInicialRecebida = false;
+    let usuarioIdSessaoInicial: string | null = null;
+    const eventosPendentes: Array<() => void> = [];
 
     void supabase.auth.getSession().then(({ data }) => {
       if (!ativo) return;
+      usuarioAutenticadoIdRef.current = sessaoInicialRecebida
+        ? usuarioIdSessaoInicial
+        : (data.session?.user.id ?? null);
       setSessao(data.session ?? null);
       setCarregando(false);
+      inicializacaoConcluida = true;
+      eventosPendentes.splice(0).forEach((aplicarEvento) => aplicarEvento());
     });
 
     const { data: sub } = supabase.auth.onAuthStateChange((evento, novaSessao) => {
-      if (evento === "SIGNED_IN" && novaSessao && autenticandoRef.current) {
-        const agora = Date.now();
-        ultimaAtividadeRef.current = agora;
-        salvarUltimaAtividadePersistida(agora);
+      if (evento === "INITIAL_SESSION" && !sessaoInicialRecebida && !inicializacaoConcluida) {
+        sessaoInicialRecebida = true;
+        usuarioIdSessaoInicial = novaSessao?.user.id ?? null;
       }
-      if (evento === "SIGNED_OUT") {
-        limparUltimaAtividadePersistida();
+
+      const registrarAtividade = evento === "SIGNED_IN" && autenticandoRef.current;
+      const aplicarEvento = () => {
+        if (evento === "INITIAL_SESSION") return;
+
+        if (evento === "SIGNED_IN") {
+          const novoUsuarioId = novaSessao?.user.id ?? null;
+          if (usuarioAutenticadoIdRef.current !== novoUsuarioId) {
+            queryClient.clear();
+          }
+          usuarioAutenticadoIdRef.current = novoUsuarioId;
+          if (novaSessao && registrarAtividade) {
+            const agora = Date.now();
+            ultimaAtividadeRef.current = agora;
+            salvarUltimaAtividadePersistida(agora);
+          }
+        }
+
+        if (evento === "SIGNED_OUT") {
+          queryClient.clear();
+          usuarioAutenticadoIdRef.current = null;
+          limparUltimaAtividadePersistida();
+        }
+
+        setSessao(novaSessao);
+        setCarregando(false);
+      };
+
+      if (!inicializacaoConcluida) {
+        eventosPendentes.push(aplicarEvento);
+        return;
       }
-      if (evento === "SIGNED_IN" || evento === "SIGNED_OUT") {
-        queryClient.clear();
-      }
-      setSessao(novaSessao);
-      setCarregando(false);
+      aplicarEvento();
     });
 
     return () => {
