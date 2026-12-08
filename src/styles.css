@@ -202,6 +202,45 @@
     break-inside: avoid;
   }
 
+  .relatorio-levantamento-impressao {
+    font-size: 10pt;
+  }
+
+  .relatorio-levantamento-cabecalho {
+    margin-bottom: 8mm;
+    text-align: center;
+  }
+
+  .relatorio-levantamento-cabecalho h1 {
+    margin: 0;
+    font-size: 14pt;
+    font-weight: 700;
+  }
+
+  .relatorio-levantamento-categoria {
+    margin-bottom: 8mm;
+  }
+
+  .relatorio-levantamento-categoria h2 {
+    margin: 0 0 3mm;
+    font-size: 11pt;
+    font-weight: 700;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .relatorio-levantamento-categoria .relatorio-levantamento-codigo {
+    width: 20%;
+  }
+
+  .relatorio-levantamento-categoria .relatorio-levantamento-quantidade {
+    width: 24%;
+  }
+
+  .relatorio-levantamento-campo-quantidade {
+    height: 9mm;
+  }
+
   .assinaturas-pedido {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

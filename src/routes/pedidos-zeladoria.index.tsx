@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowUpRight, History, Loader2, Settings2 } from "lucide-react";
+import { ArrowRight, ArrowUpRight, FileText, History, Loader2, Settings2 } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,12 @@ function PedidosZeladoria() {
           bodyClassName="p-5 sm:p-6"
           action={
             <div className="flex flex-wrap items-center gap-2">
+              <Button asChild variant="outline" size="sm">
+                <Link to="/pedidos-zeladoria/relatorio-materiais">
+                  <FileText />
+                  Relatório de Levantamento de Materiais
+                </Link>
+              </Button>
               <Button asChild variant="outline" size="sm">
                 <Link to="/pedidos-zeladoria/historico">
                   <History />
