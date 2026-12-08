@@ -46,6 +46,7 @@ import {
   montarCsvPedidoZeladoria,
   registrarCsvPedidoZeladoria,
   salvarQuantidadesDoPedido,
+  vincularRmPedidoZeladoria,
   useCategoriasZeladoria,
   type StatusPedidoZeladoria,
 } from "@/lib/pedidos-zeladoria";
@@ -64,6 +65,7 @@ export const Route = createFileRoute("/pedidos-zeladoria/$categoriaCodigo")({
 });
 
 type EstadoSalvamento = "idle" | "saving" | "saved" | "error";
+type AcaoRmPendente = { tipo: "vincular" | "corrigir"; rm: string };
 
 function mensagemErro(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -75,7 +77,18 @@ function mensagemErro(error: unknown): string {
 }
 
 function rotuloStatus(status: StatusPedidoZeladoria): string {
-  return status === "csv_gerado" ? "CSV gerado" : "Em montagem";
+  switch (status) {
+    case "em_montagem":
+      return "Em montagem";
+    case "csv_gerado":
+      return "CSV gerado";
+    case "rm_vinculada":
+      return "RM vinculada";
+    case "finalizada":
+      return "Finalizada";
+    case "cancelada":
+      return "Cancelada";
+  }
 }
 
 function PedidosDaCategoria() {
@@ -102,6 +115,11 @@ function PedidosDaCategoria() {
   const [gerandoCsv, setGerandoCsv] = useState(false);
   const [erroCsv, setErroCsv] = useState<string | null>(null);
   const [sucessoCsv, setSucessoCsv] = useState<string | null>(null);
+  const [rmInput, setRmInput] = useState("");
+  const [acaoRmPendente, setAcaoRmPendente] = useState<AcaoRmPendente | null>(null);
+  const [salvandoRm, setSalvandoRm] = useState(false);
+  const [erroRm, setErroRm] = useState<string | null>(null);
+  const [sucessoRm, setSucessoRm] = useState<string | null>(null);
 
   const materiaisQuery = useQuery({
     queryKey: ["pedidos-zeladoria", "materiais", codigo],
@@ -142,6 +160,7 @@ function PedidosDaCategoria() {
   const descarregarAlteracoesRef = useRef<() => Promise<boolean>>(async () => true);
   const criacaoEmAndamentoRef = useRef(false);
   const geracaoCsvEmAndamentoRef = useRef(false);
+  const operacaoRmEmAndamentoRef = useRef(false);
   const itensCarregadosParaRef = useRef<string | null>(null);
 
   const descarregarAlteracoes = useCallback(async (): Promise<boolean> => {
@@ -267,6 +286,13 @@ function PedidosDaCategoria() {
     itensCarregadosParaRef.current = pedidoId;
   }, [itensQuery.data, pedidoId]);
 
+  useEffect(() => {
+    setRmInput("");
+    setAcaoRmPendente(null);
+    setErroRm(null);
+    setSucessoRm(null);
+  }, [pedidoId]);
+
   const materiaisFiltrados = useMemo(() => {
     const termo = pesquisa.trim().toLocaleLowerCase();
     const materiais = materiaisQuery.data ?? [];
@@ -306,8 +332,10 @@ function PedidosDaCategoria() {
     (pedidoQuery.data.csvConteudoVersao !== pedidoQuery.data.conteudoVersao ||
       quantidadesPendentes),
   );
+  const pedidoEditavel =
+    pedidoQuery.data?.status === "em_montagem" || pedidoQuery.data?.status === "csv_gerado";
   const podeGerarCsv =
-    Boolean(pedidoQuery.data) &&
+    pedidoEditavel &&
     ((itensQuery.data?.length ?? 0) > 0 || existemQuantidades) &&
     !itensQuery.isLoading &&
     !itensQuery.isError &&
@@ -489,6 +517,114 @@ function PedidosDaCategoria() {
     }
   }
 
+  function solicitarAcaoRm() {
+    const pedidoAtual = pedidoQuery.data;
+    const rm = rmInput.trim();
+    if (!pedidoAtual) return;
+    if (!rm) {
+      setErroRm("Informe o número da RM gerado pelo ARECO.");
+      return;
+    }
+
+    if (pedidoAtual.status === "em_montagem") {
+      setErroRm("Gere e registre o CSV atualizado antes de vincular a RM.");
+      return;
+    }
+
+    if (pedidoAtual.status !== "csv_gerado" && pedidoAtual.status !== "rm_vinculada") {
+      setErroRm("Este pedido não está disponível para vincular ou corrigir a RM.");
+      return;
+    }
+
+    if (
+      pedidoAtual.csvConteudoVersao === null ||
+      pedidoAtual.csvConteudoVersao !== pedidoAtual.conteudoVersao ||
+      csvDesatualizado ||
+      quantidadesPendentes ||
+      estadoSalvamento === "saving" ||
+      estadoSalvamento === "error"
+    ) {
+      setErroRm("Salve as quantidades e gere novamente o CSV antes de vincular ou corrigir a RM.");
+      return;
+    }
+
+    const tipo = pedidoAtual.status === "rm_vinculada" ? "corrigir" : "vincular";
+    if (tipo === "corrigir" && pedidoAtual.rm === rm) {
+      setErroRm("A nova RM deve ser diferente da RM atualmente vinculada.");
+      return;
+    }
+
+    setErroRm(null);
+    setSucessoRm(null);
+    setAcaoRmPendente({ tipo, rm });
+  }
+
+  async function confirmarAcaoRm() {
+    const acao = acaoRmPendente;
+    if (!pedidoId || !acao || operacaoRmEmAndamentoRef.current) return;
+
+    operacaoRmEmAndamentoRef.current = true;
+    setSalvandoRm(true);
+    setErroRm(null);
+    setSucessoRm(null);
+
+    try {
+      const salvamentoConcluido = await descarregarAlteracoesRef.current();
+      if (!salvamentoConcluido) {
+        throw new Error(
+          "Não foi possível salvar as alterações pendentes. Corrija o erro e tente novamente.",
+        );
+      }
+
+      const resultadoPedido = await pedidoQuery.refetch();
+      if (resultadoPedido.isError || !resultadoPedido.data) {
+        throw resultadoPedido.error ?? new Error("Não foi possível atualizar o pedido.");
+      }
+
+      const pedidoAtualizado = resultadoPedido.data;
+      if (
+        pedidoAtualizado.csvConteudoVersao === null ||
+        pedidoAtualizado.csvConteudoVersao !== pedidoAtualizado.conteudoVersao
+      ) {
+        throw new Error("O CSV está desatualizado. Gere um novo arquivo antes da operação.");
+      }
+      if (acao.tipo === "vincular" && pedidoAtualizado.status !== "csv_gerado") {
+        throw new Error("O pedido não está mais disponível para vincular a RM.");
+      }
+      if (acao.tipo === "corrigir" && pedidoAtualizado.status !== "rm_vinculada") {
+        throw new Error("O pedido não está mais disponível para corrigir a RM.");
+      }
+
+      const pedidoComRm = await vincularRmPedidoZeladoria(pedidoId, acao.rm);
+      queryClient.setQueryData(
+        ["pedidos-zeladoria", "pedido", pedidoId, codigo, usuarioId],
+        pedidoComRm,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["pedidos-zeladoria", "em-andamento", codigo, usuarioId],
+      });
+      setRmInput("");
+      setAcaoRmPendente(null);
+      setSucessoRm(
+        acao.tipo === "vincular"
+          ? `RM ${acao.rm} vinculada ao pedido.`
+          : `RM corrigida para ${acao.rm}.`,
+      );
+    } catch (error) {
+      const detalhe = mensagemErro(error);
+      setErroRm(
+        detalhe.toLocaleLowerCase().includes("conteudo do pedido mudou") ||
+          detalhe.toLocaleLowerCase().includes("csv desatualizado")
+          ? "O conteúdo do pedido mudou. Atualize os dados e gere novamente o CSV antes de tentar."
+          : detalhe,
+      );
+      setAcaoRmPendente(null);
+    } finally {
+      operacaoRmEmAndamentoRef.current = false;
+      setSalvandoRm(false);
+    }
+  }
+
   const categoriaCarregando = categoriaQuery.isLoading;
   const categoriaErro = categoriaQuery.isError;
 
@@ -561,7 +697,7 @@ function PedidosDaCategoria() {
                       <Button
                         type="button"
                         variant="outline"
-                        disabled={!existemQuantidades || gerandoCsv}
+                        disabled={!pedidoEditavel || !existemQuantidades || gerandoCsv}
                         onClick={() => setDialogoLimparAberto(true)}
                       >
                         <Trash2 />
@@ -606,6 +742,125 @@ function PedidosDaCategoria() {
                       <AlertDescription>{sucessoCsv}</AlertDescription>
                     </Alert>
                   )}
+
+                  <Panel
+                    title="RM do ARECO"
+                    description="Vincule a RM após gerar o CSV atualizado. A correção fica registrada no pedido."
+                    bodyClassName="space-y-4 p-5 sm:p-6"
+                  >
+                    {pedidoQuery.data.status === "em_montagem" ? (
+                      <Alert>
+                        <AlertTitle>O CSV precisa estar atualizado</AlertTitle>
+                        <AlertDescription>
+                          Gere e registre o CSV para habilitar o vínculo da RM. A RPC disponível no
+                          banco não aceita vínculo enquanto o pedido está em montagem.
+                        </AlertDescription>
+                      </Alert>
+                    ) : pedidoQuery.data.status === "csv_gerado" ||
+                      pedidoQuery.data.status === "rm_vinculada" ? (
+                      <>
+                        {pedidoQuery.data.status === "rm_vinculada" && (
+                          <div className="space-y-1 text-sm">
+                            <p>
+                              RM atual:{" "}
+                              <strong className="text-foreground">
+                                {pedidoQuery.data.rm ?? "Não informada"}
+                              </strong>
+                            </p>
+                            {pedidoQuery.data.rmOriginal && (
+                              <p className="text-muted-foreground">
+                                RM vinculada originalmente: {pedidoQuery.data.rmOriginal}
+                              </p>
+                            )}
+                            {pedidoQuery.data.rmVinculadaEm && (
+                              <p className="text-muted-foreground">
+                                Vinculada em{" "}
+                                {new Date(pedidoQuery.data.rmVinculadaEm).toLocaleString("pt-BR")}
+                                {pedidoQuery.data.rmVinculadaPor === usuarioId ? " por você" : ""}
+                              </p>
+                            )}
+                            {pedidoQuery.data.rmCorrigidaDe && pedidoQuery.data.rmCorrigidaEm && (
+                              <p className="text-muted-foreground">
+                                Última correção: {pedidoQuery.data.rmCorrigidaDe} →{" "}
+                                {pedidoQuery.data.rm} em{" "}
+                                {new Date(pedidoQuery.data.rmCorrigidaEm).toLocaleString("pt-BR")}
+                                {pedidoQuery.data.rmCorrigidaPor === usuarioId ? " por você" : ""}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                          <div className="w-full space-y-2 sm:max-w-sm">
+                            <label htmlFor="rm-areco" className="text-sm font-medium">
+                              {pedidoQuery.data.status === "rm_vinculada"
+                                ? "Nova RM"
+                                : "Número da RM"}
+                            </label>
+                            <Input
+                              id="rm-areco"
+                              type="text"
+                              value={rmInput}
+                              disabled={salvandoRm}
+                              onChange={(event) => {
+                                setRmInput(event.target.value);
+                                setErroRm(null);
+                                setSucessoRm(null);
+                              }}
+                              placeholder={
+                                pedidoQuery.data.status === "rm_vinculada"
+                                  ? "Informe a RM corrigida"
+                                  : "Informe a RM gerada pelo ARECO"
+                              }
+                              aria-label="Número da RM do ARECO"
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            onClick={solicitarAcaoRm}
+                            disabled={
+                              salvandoRm ||
+                              !rmInput.trim() ||
+                              (pedidoQuery.data.status !== "csv_gerado" &&
+                                pedidoQuery.data.status !== "rm_vinculada") ||
+                              !pedidoQuery.data.csvConteudoVersao ||
+                              pedidoQuery.data.csvConteudoVersao !==
+                                pedidoQuery.data.conteudoVersao ||
+                              csvDesatualizado ||
+                              quantidadesPendentes ||
+                              estadoSalvamento === "saving" ||
+                              estadoSalvamento === "error"
+                            }
+                          >
+                            {salvandoRm ? <Loader2 className="animate-spin" /> : null}
+                            {salvandoRm
+                              ? "Salvando RM..."
+                              : pedidoQuery.data.status === "rm_vinculada"
+                                ? "Corrigir RM"
+                                : "Vincular RM"}
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <Alert>
+                        <AlertTitle>Pedido bloqueado</AlertTitle>
+                        <AlertDescription>
+                          Não é possível vincular ou corrigir a RM neste estado do pedido.
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    {erroRm && (
+                      <Alert variant="destructive">
+                        <AlertTitle>Não foi possível vincular ou corrigir a RM.</AlertTitle>
+                        <AlertDescription>{erroRm}</AlertDescription>
+                      </Alert>
+                    )}
+                    {sucessoRm && (
+                      <Alert>
+                        <AlertTitle>RM atualizada</AlertTitle>
+                        <AlertDescription>{sucessoRm}</AlertDescription>
+                      </Alert>
+                    )}
+                  </Panel>
 
                   {materiaisQuery.isLoading ? (
                     <Carregando texto="Carregando materiais..." />
@@ -680,7 +935,7 @@ function PedidosDaCategoria() {
                                     inputMode="numeric"
                                     pattern="[0-9]*"
                                     maxLength={10}
-                                    disabled={gerandoCsv}
+                                    disabled={!pedidoEditavel || gerandoCsv}
                                     value={quantidades[material.id] ?? ""}
                                     onChange={(event) =>
                                       alterarQuantidade(material.id, event.target.value)
@@ -850,6 +1105,46 @@ function PedidosDaCategoria() {
                 <AlertDialogCancel>Manter quantidades</AlertDialogCancel>
                 <AlertDialogAction onClick={limparQuantidades}>
                   Limpar quantidades
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+        {pedidoId && pedidoQuery.data && (
+          <AlertDialog
+            open={acaoRmPendente !== null}
+            onOpenChange={(aberto) => {
+              if (!aberto && !salvandoRm) setAcaoRmPendente(null);
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {acaoRmPendente?.tipo === "corrigir"
+                    ? "Confirmar correção da RM?"
+                    : "Confirmar vínculo da RM?"}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {acaoRmPendente?.tipo === "corrigir" ? (
+                    <>
+                      A RM {pedidoQuery.data.rm} será substituída por {acaoRmPendente.rm}. A
+                      correção ficará registrada no pedido.
+                    </>
+                  ) : (
+                    <>Confirma vincular a RM {acaoRmPendente?.rm} a este pedido?</>
+                  )}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={salvandoRm}>Voltar</AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={salvandoRm}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void confirmarAcaoRm();
+                  }}
+                >
+                  {salvandoRm ? "Salvando..." : "Confirmar"}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>

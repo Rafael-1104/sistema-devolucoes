@@ -14,7 +14,8 @@ export interface MaterialZeladoria {
   descricao: string;
 }
 
-export type StatusPedidoZeladoria = "em_montagem" | "csv_gerado";
+export type StatusPedidoZeladoria =
+  "em_montagem" | "csv_gerado" | "rm_vinculada" | "finalizada" | "cancelada";
 
 export interface PedidoZeladoria {
   id: string;
@@ -22,6 +23,13 @@ export interface PedidoZeladoria {
   status: StatusPedidoZeladoria;
   conteudoVersao: number;
   csvConteudoVersao: number | null;
+  rm: string | null;
+  rmOriginal: string | null;
+  rmVinculadaPor: string | null;
+  rmVinculadaEm: string | null;
+  rmCorrigidaDe: string | null;
+  rmCorrigidaPor: string | null;
+  rmCorrigidaEm: string | null;
   criadoEm: string;
   alteradoEm: string;
 }
@@ -74,13 +82,24 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
   const status = row["status"];
   const conteudoVersao = row["conteudo_versao"];
   const csvConteudoVersao = row["csv_conteudo_versao"];
+  const rm = row["rm"];
+  const rmOriginal = row["rm_original"];
+  const rmVinculadaPor = row["rm_vinculada_por"];
+  const rmVinculadaEm = row["rm_vinculada_em"];
+  const rmCorrigidaDe = row["rm_corrigida_de"];
+  const rmCorrigidaPor = row["rm_corrigida_por"];
+  const rmCorrigidaEm = row["rm_corrigida_em"];
   const criadoEm = row["criado_em"];
   const alteradoEm = row["alterado_em"];
 
   if (
     typeof id !== "string" ||
     typeof identificador !== "string" ||
-    (status !== "em_montagem" && status !== "csv_gerado") ||
+    (status !== "em_montagem" &&
+      status !== "csv_gerado" &&
+      status !== "rm_vinculada" &&
+      status !== "finalizada" &&
+      status !== "cancelada") ||
     typeof conteudoVersao !== "number" ||
     !Number.isSafeInteger(conteudoVersao) ||
     conteudoVersao <= 0 ||
@@ -88,6 +107,13 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
       (typeof csvConteudoVersao !== "number" ||
         !Number.isSafeInteger(csvConteudoVersao) ||
         csvConteudoVersao <= 0)) ||
+    (rm !== null && typeof rm !== "string") ||
+    (rmOriginal !== null && typeof rmOriginal !== "string") ||
+    (rmVinculadaPor !== null && typeof rmVinculadaPor !== "string") ||
+    (rmVinculadaEm !== null && typeof rmVinculadaEm !== "string") ||
+    (rmCorrigidaDe !== null && typeof rmCorrigidaDe !== "string") ||
+    (rmCorrigidaPor !== null && typeof rmCorrigidaPor !== "string") ||
+    (rmCorrigidaEm !== null && typeof rmCorrigidaEm !== "string") ||
     typeof criadoEm !== "string" ||
     typeof alteradoEm !== "string"
   ) {
@@ -100,6 +126,13 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
     status,
     conteudoVersao,
     csvConteudoVersao,
+    rm,
+    rmOriginal,
+    rmVinculadaPor,
+    rmVinculadaEm,
+    rmCorrigidaDe,
+    rmCorrigidaPor,
+    rmCorrigidaEm,
     criadoEm,
     alteradoEm,
   };
@@ -181,11 +214,11 @@ export async function listarPedidosEmAndamento(
   const { data, error } = await supabase
     .from("zel_pedidos")
     .select(
-      "id, identificador, status, conteudo_versao, csv_conteudo_versao, criado_em, alterado_em",
+      "id, identificador, status, conteudo_versao, csv_conteudo_versao, rm, rm_original, rm_vinculada_por, rm_vinculada_em, rm_corrigida_de, rm_corrigida_por, rm_corrigida_em, criado_em, alterado_em",
     )
     .eq("categoria_codigo", categoriaCodigo)
     .eq("criado_por", usuarioId)
-    .in("status", ["em_montagem", "csv_gerado"])
+    .in("status", ["em_montagem", "csv_gerado", "rm_vinculada"])
     .order("alterado_em", { ascending: false });
 
   if (error) throw error;
@@ -200,12 +233,12 @@ export async function buscarPedidoEmAndamento(
   const { data, error } = await supabase
     .from("zel_pedidos")
     .select(
-      "id, identificador, status, conteudo_versao, csv_conteudo_versao, criado_em, alterado_em",
+      "id, identificador, status, conteudo_versao, csv_conteudo_versao, rm, rm_original, rm_vinculada_por, rm_vinculada_em, rm_corrigida_de, rm_corrigida_por, rm_corrigida_em, criado_em, alterado_em",
     )
     .eq("id", pedidoId)
     .eq("categoria_codigo", categoriaCodigo)
     .eq("criado_por", usuarioId)
-    .in("status", ["em_montagem", "csv_gerado"])
+    .in("status", ["em_montagem", "csv_gerado", "rm_vinculada"])
     .maybeSingle();
 
   if (error) throw error;
@@ -233,7 +266,7 @@ export async function criarPedidoZeladoria(categoriaCodigo: number): Promise<Ped
     .from("zel_pedidos")
     .insert({ categoria_codigo: categoriaCodigo })
     .select(
-      "id, identificador, status, conteudo_versao, csv_conteudo_versao, criado_em, alterado_em",
+      "id, identificador, status, conteudo_versao, csv_conteudo_versao, rm, rm_original, rm_vinculada_por, rm_vinculada_em, rm_corrigida_de, rm_corrigida_por, rm_corrigida_em, criado_em, alterado_em",
     )
     .single();
 
@@ -294,6 +327,36 @@ export async function registrarCsvPedidoZeladoria(
     p_versao_conteudo: conteudoVersao,
   });
   if (error) throw error;
+}
+
+export async function vincularRmPedidoZeladoria(
+  pedidoId: string,
+  rm: string,
+): Promise<PedidoZeladoria> {
+  const { data, error } = await supabase.rpc("zel_vincular_rm", {
+    p_pedido_id: pedidoId,
+    p_rm: rm,
+  });
+
+  if (error) {
+    const erro = error as { code?: unknown; message?: unknown };
+    const codigoErro = erro.code;
+    const mensagem = typeof erro.message === "string" ? erro.message : "";
+    if (
+      codigoErro === "23505" ||
+      mensagem.toLocaleLowerCase().includes("duplicate key") ||
+      mensagem.toLocaleLowerCase().includes("zel_pedidos_rm_key")
+    ) {
+      throw new Error(`A RM ${rm} já está vinculada a outro pedido.`);
+    }
+    throw error;
+  }
+
+  const registro = Array.isArray(data) ? data[0] : data;
+  if (!registro) {
+    throw new Error("O Supabase não retornou o pedido atualizado após a operação da RM.");
+  }
+  return parsePedidoZeladoria(registro);
 }
 
 export function montarCsvPedidoZeladoria(itens: ItemPedidoZeladoria[]): string {
