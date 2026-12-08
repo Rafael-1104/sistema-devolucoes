@@ -64,6 +64,7 @@ function PedidosZeladoria() {
                   key={categoria.codigo}
                   to="/pedidos-zeladoria/$categoriaCodigo"
                   params={{ categoriaCodigo: String(categoria.codigo) }}
+                  search={{ pedidoId: undefined }}
                   className="surface-card group block p-5 transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 >
                   <div className="mb-5 flex items-center justify-between">

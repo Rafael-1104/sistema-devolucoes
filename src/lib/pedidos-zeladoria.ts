@@ -7,6 +7,27 @@ export interface CategoriaZeladoria {
   nome: string;
 }
 
+export interface MaterialZeladoria {
+  id: string;
+  codigo: string;
+  descricao: string;
+}
+
+export type StatusPedidoZeladoria = "em_montagem" | "csv_gerado";
+
+export interface PedidoZeladoria {
+  id: string;
+  identificador: string;
+  status: StatusPedidoZeladoria;
+  criadoEm: string;
+  alteradoEm: string;
+}
+
+export interface ItemPedidoZeladoria {
+  materialId: string;
+  quantidade: number;
+}
+
 function parseCategoriaZeladoria(value: unknown): CategoriaZeladoria {
   if (typeof value !== "object" || value === null) {
     throw new Error("O Supabase retornou uma categoria em formato inválido.");
@@ -22,6 +43,67 @@ function parseCategoriaZeladoria(value: unknown): CategoriaZeladoria {
   return { codigo, nome };
 }
 
+function parseMaterialZeladoria(value: unknown): MaterialZeladoria {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("O Supabase retornou um material em formato inválido.");
+  }
+
+  const row = value as Record<string, unknown>;
+  const id = row["id"];
+  const codigo = row["codigo"];
+  const descricao = row["descricao"];
+  if (typeof id !== "string" || typeof codigo !== "string" || typeof descricao !== "string") {
+    throw new Error("O Supabase retornou um material sem identificadores válidos.");
+  }
+
+  return { id, codigo, descricao };
+}
+
+function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("O Supabase retornou um pedido em formato inválido.");
+  }
+
+  const row = value as Record<string, unknown>;
+  const id = row["id"];
+  const identificador = row["identificador"];
+  const status = row["status"];
+  const criadoEm = row["criado_em"];
+  const alteradoEm = row["alterado_em"];
+
+  if (
+    typeof id !== "string" ||
+    typeof identificador !== "string" ||
+    (status !== "em_montagem" && status !== "csv_gerado") ||
+    typeof criadoEm !== "string" ||
+    typeof alteradoEm !== "string"
+  ) {
+    throw new Error("O Supabase retornou um pedido com dados inválidos.");
+  }
+
+  return { id, identificador, status, criadoEm, alteradoEm };
+}
+
+function parseItemPedidoZeladoria(value: unknown): ItemPedidoZeladoria {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("O Supabase retornou um item de pedido em formato inválido.");
+  }
+
+  const row = value as Record<string, unknown>;
+  const materialId = row["material_id"];
+  const quantidade = row["quantidade"];
+  if (
+    typeof materialId !== "string" ||
+    typeof quantidade !== "number" ||
+    !Number.isSafeInteger(quantidade) ||
+    quantidade <= 0
+  ) {
+    throw new Error("O Supabase retornou um item de pedido com dados inválidos.");
+  }
+
+  return { materialId, quantidade };
+}
+
 async function listarCategoriasAtivas(): Promise<CategoriaZeladoria[]> {
   const { data, error } = await supabase
     .from("zel_categorias")
@@ -31,6 +113,147 @@ async function listarCategoriasAtivas(): Promise<CategoriaZeladoria[]> {
 
   if (error) throw error;
   return ((data ?? []) as unknown[]).map(parseCategoriaZeladoria);
+}
+
+export async function listarMateriaisAtivosDaCategoria(
+  categoriaCodigo: number,
+): Promise<MaterialZeladoria[]> {
+  const { data: associacoes, error: erroAssociacoes } = await supabase
+    .from("zel_material_categoria")
+    .select("material_id")
+    .eq("categoria_codigo", categoriaCodigo)
+    .eq("ativo", true);
+
+  if (erroAssociacoes) throw erroAssociacoes;
+
+  const ids = ((associacoes ?? []) as unknown[]).map((value) => {
+    if (typeof value !== "object" || value === null) {
+      throw new Error("O Supabase retornou uma associação de material em formato inválido.");
+    }
+
+    const materialId = (value as Record<string, unknown>)["material_id"];
+    if (typeof materialId !== "string") {
+      throw new Error("O Supabase retornou uma associação sem material válido.");
+    }
+    return materialId;
+  });
+
+  if (ids.length === 0) return [];
+
+  const { data, error } = await supabase
+    .from("zel_materiais")
+    .select("id, codigo, descricao")
+    .in("id", ids)
+    .eq("ativo", true)
+    .order("codigo");
+
+  if (error) throw error;
+  return ((data ?? []) as unknown[]).map(parseMaterialZeladoria);
+}
+
+export async function listarPedidosEmAndamento(
+  categoriaCodigo: number,
+  usuarioId: string,
+): Promise<PedidoZeladoria[]> {
+  const { data, error } = await supabase
+    .from("zel_pedidos")
+    .select("id, identificador, status, criado_em, alterado_em")
+    .eq("categoria_codigo", categoriaCodigo)
+    .eq("criado_por", usuarioId)
+    .in("status", ["em_montagem", "csv_gerado"])
+    .order("alterado_em", { ascending: false });
+
+  if (error) throw error;
+  return ((data ?? []) as unknown[]).map(parsePedidoZeladoria);
+}
+
+export async function buscarPedidoEmAndamento(
+  pedidoId: string,
+  categoriaCodigo: number,
+  usuarioId: string,
+): Promise<PedidoZeladoria> {
+  const { data, error } = await supabase
+    .from("zel_pedidos")
+    .select("id, identificador, status, criado_em, alterado_em")
+    .eq("id", pedidoId)
+    .eq("categoria_codigo", categoriaCodigo)
+    .eq("criado_por", usuarioId)
+    .in("status", ["em_montagem", "csv_gerado"])
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) {
+    throw new Error(
+      "Este pedido não está disponível para sua conta ou não está mais em andamento.",
+    );
+  }
+
+  return parsePedidoZeladoria(data);
+}
+
+export async function listarItensDoPedido(pedidoId: string): Promise<ItemPedidoZeladoria[]> {
+  const { data, error } = await supabase
+    .from("zel_pedido_itens")
+    .select("material_id, quantidade")
+    .eq("pedido_id", pedidoId);
+
+  if (error) throw error;
+  return ((data ?? []) as unknown[]).map(parseItemPedidoZeladoria);
+}
+
+export async function criarPedidoZeladoria(categoriaCodigo: number): Promise<PedidoZeladoria> {
+  const { data, error } = await supabase
+    .from("zel_pedidos")
+    .insert({ categoria_codigo: categoriaCodigo })
+    .select("id, identificador, status, criado_em, alterado_em")
+    .single();
+
+  if (error) throw error;
+  return parsePedidoZeladoria(data);
+}
+
+export async function salvarQuantidadesDoPedido(
+  pedidoId: string,
+  alteracoes: Array<{ materialId: string; quantidade: number }>,
+): Promise<void> {
+  const quantidadesPorMaterial = new Map<string, number>();
+  for (const alteracao of alteracoes) {
+    if (
+      !Number.isSafeInteger(alteracao.quantidade) ||
+      alteracao.quantidade < 0 ||
+      alteracao.quantidade > 2_147_483_647
+    ) {
+      throw new Error("A quantidade deve ser um número inteiro positivo.");
+    }
+    quantidadesPorMaterial.set(alteracao.materialId, alteracao.quantidade);
+  }
+
+  const itensParaSalvar = Array.from(quantidadesPorMaterial.entries())
+    .filter(([, quantidade]) => quantidade > 0)
+    .map(([materialId, quantidade]) => ({
+      pedido_id: pedidoId,
+      material_id: materialId,
+      quantidade,
+    }));
+  const materiaisParaRemover = Array.from(quantidadesPorMaterial.entries())
+    .filter(([, quantidade]) => quantidade === 0)
+    .map(([materialId]) => materialId);
+
+  if (itensParaSalvar.length > 0) {
+    const { error } = await supabase
+      .from("zel_pedido_itens")
+      .upsert(itensParaSalvar, { onConflict: "pedido_id,material_id" });
+    if (error) throw error;
+  }
+
+  if (materiaisParaRemover.length > 0) {
+    const { error } = await supabase
+      .from("zel_pedido_itens")
+      .delete()
+      .eq("pedido_id", pedidoId)
+      .in("material_id", materiaisParaRemover);
+    if (error) throw error;
+  }
 }
 
 export function useCategoriasZeladoria() {

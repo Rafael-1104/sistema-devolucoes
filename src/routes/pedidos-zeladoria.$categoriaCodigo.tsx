@@ -1,26 +1,372 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft, ClipboardList } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  CircleCheck,
+  Loader2,
+  RotateCw,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Panel } from "@/components/ui-kit/PageSection";
-import { useCategoriasZeladoria } from "@/lib/pedidos-zeladoria";
+import { useAuth } from "@/lib/auth";
+import {
+  buscarPedidoEmAndamento,
+  criarPedidoZeladoria,
+  listarItensDoPedido,
+  listarMateriaisAtivosDaCategoria,
+  listarPedidosEmAndamento,
+  salvarQuantidadesDoPedido,
+  useCategoriasZeladoria,
+  type StatusPedidoZeladoria,
+} from "@/lib/pedidos-zeladoria";
 
 export const Route = createFileRoute("/pedidos-zeladoria/$categoriaCodigo")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    pedidoId: typeof search["pedidoId"] === "string" ? search["pedidoId"] : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "Pedidos da categoria | Pedidos da Zeladoria" },
-      { name: "description", content: "Pedidos da categoria selecionada da Zeladoria." },
+      { name: "description", content: "Consulte materiais e monte pedidos da Zeladoria." },
     ],
   }),
   component: PedidosDaCategoria,
 });
 
+type EstadoSalvamento = "idle" | "saving" | "saved" | "error";
+
+function mensagemErro(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null && "message" in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string") return message;
+  }
+  return "Ocorreu um erro ao consultar ou salvar os dados.";
+}
+
+function rotuloStatus(status: StatusPedidoZeladoria): string {
+  return status === "csv_gerado" ? "CSV gerado" : "Em montagem";
+}
+
 function PedidosDaCategoria() {
   const { categoriaCodigo } = Route.useParams();
+  const { pedidoId } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const queryClient = useQueryClient();
+  const { sessao } = useAuth();
+  const usuarioId = sessao?.user.id;
   const codigo = Number(categoriaCodigo);
-  const query = useCategoriasZeladoria();
-  const categoria = query.data?.find((item) => item.codigo === codigo);
+  const categoriaQuery = useCategoriasZeladoria();
+  const categoria = categoriaQuery.data?.find((item) => item.codigo === codigo);
+
+  const [pesquisa, setPesquisa] = useState("");
+  const [itensPorPagina, setItensPorPagina] = useState(10);
+  const [pagina, setPagina] = useState(1);
+  const [quantidades, setQuantidades] = useState<Record<string, string>>({});
+  const [errosQuantidade, setErrosQuantidade] = useState<Record<string, string>>({});
+  const [estadoSalvamento, setEstadoSalvamento] = useState<EstadoSalvamento>("idle");
+  const [erroSalvamento, setErroSalvamento] = useState<string | null>(null);
+  const [dialogoLimparAberto, setDialogoLimparAberto] = useState(false);
+  const [criandoPedido, setCriandoPedido] = useState(false);
+  const [erroCriacao, setErroCriacao] = useState<string | null>(null);
+
+  const materiaisQuery = useQuery({
+    queryKey: ["pedidos-zeladoria", "materiais", codigo],
+    queryFn: () => listarMateriaisAtivosDaCategoria(codigo),
+    enabled: Boolean(categoria && usuarioId),
+  });
+  const pedidosQuery = useQuery({
+    queryKey: ["pedidos-zeladoria", "em-andamento", codigo, usuarioId],
+    queryFn: () => {
+      if (!usuarioId) throw new Error("É necessário entrar para consultar seus pedidos.");
+      return listarPedidosEmAndamento(codigo, usuarioId);
+    },
+    enabled: Boolean(categoria && usuarioId && !pedidoId),
+  });
+  const pedidoQuery = useQuery({
+    queryKey: ["pedidos-zeladoria", "pedido", pedidoId, codigo, usuarioId],
+    queryFn: () => {
+      if (!pedidoId || !usuarioId) throw new Error("Pedido ou sessão não disponível.");
+      return buscarPedidoEmAndamento(pedidoId, codigo, usuarioId);
+    },
+    enabled: Boolean(categoria && pedidoId && usuarioId),
+  });
+  const itensQuery = useQuery({
+    queryKey: ["pedidos-zeladoria", "itens", pedidoId],
+    queryFn: () => {
+      if (!pedidoId) throw new Error("Pedido não disponível.");
+      return listarItensDoPedido(pedidoId);
+    },
+    enabled: Boolean(pedidoId && pedidoQuery.data),
+  });
+
+  const pedidoAtualRef = useRef<string | null>(pedidoId ?? null);
+  pedidoAtualRef.current = pedidoId ?? null;
+  const pedidoPendenteRef = useRef<string | null>(null);
+  const alteracoesPendentesRef = useRef(new Map<string, string>());
+  const temporizadorRef = useRef<number | null>(null);
+  const salvamentoEmAndamentoRef = useRef<Promise<boolean> | null>(null);
+  const descarregarAlteracoesRef = useRef<() => Promise<boolean>>(async () => true);
+  const criacaoEmAndamentoRef = useRef(false);
+  const itensCarregadosParaRef = useRef<string | null>(null);
+
+  const descarregarAlteracoes = useCallback(async (): Promise<boolean> => {
+    if (temporizadorRef.current !== null) {
+      window.clearTimeout(temporizadorRef.current);
+      temporizadorRef.current = null;
+    }
+
+    if (salvamentoEmAndamentoRef.current) {
+      const resultado = await salvamentoEmAndamentoRef.current;
+      if (!resultado) return false;
+      if (alteracoesPendentesRef.current.size === 0) return true;
+      return descarregarAlteracoesRef.current();
+    }
+
+    const idPedido = pedidoPendenteRef.current;
+    if (!idPedido || alteracoesPendentesRef.current.size === 0) return true;
+
+    const salvamento = (async () => {
+      let concluido = false;
+      setEstadoSalvamento("saving");
+      setErroSalvamento(null);
+
+      try {
+        while (alteracoesPendentesRef.current.size > 0) {
+          const lote = Array.from(alteracoesPendentesRef.current.entries());
+          for (const [materialId] of lote) {
+            alteracoesPendentesRef.current.delete(materialId);
+          }
+
+          try {
+            await salvarQuantidadesDoPedido(
+              idPedido,
+              lote.map(([materialId, valor]) => ({
+                materialId,
+                quantidade: valor === "" ? 0 : Number(valor),
+              })),
+            );
+          } catch (error) {
+            for (const [materialId, valor] of lote) {
+              if (!alteracoesPendentesRef.current.has(materialId)) {
+                alteracoesPendentesRef.current.set(materialId, valor);
+              }
+            }
+            throw error;
+          }
+        }
+
+        concluido = true;
+        if (alteracoesPendentesRef.current.size === 0) {
+          pedidoPendenteRef.current = null;
+        }
+        if (pedidoAtualRef.current === idPedido) setEstadoSalvamento("saved");
+        await queryClient.invalidateQueries({
+          queryKey: ["pedidos-zeladoria", "itens", idPedido],
+        });
+        return true;
+      } catch (error) {
+        if (pedidoAtualRef.current === idPedido) {
+          setErroSalvamento(mensagemErro(error));
+          setEstadoSalvamento("error");
+        }
+        return false;
+      } finally {
+        if (
+          concluido &&
+          alteracoesPendentesRef.current.size > 0 &&
+          pedidoPendenteRef.current === idPedido
+        ) {
+          temporizadorRef.current = window.setTimeout(() => {
+            temporizadorRef.current = null;
+            void descarregarAlteracoesRef.current();
+          }, 0);
+        }
+      }
+    })();
+
+    salvamentoEmAndamentoRef.current = salvamento;
+    try {
+      return await salvamento;
+    } finally {
+      if (salvamentoEmAndamentoRef.current === salvamento) {
+        salvamentoEmAndamentoRef.current = null;
+      }
+    }
+  }, [queryClient]);
+
+  useEffect(() => {
+    descarregarAlteracoesRef.current = descarregarAlteracoes;
+  }, [descarregarAlteracoes]);
+
+  useEffect(
+    () => () => {
+      if (temporizadorRef.current !== null) {
+        window.clearTimeout(temporizadorRef.current);
+      }
+      void descarregarAlteracoesRef.current();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!pedidoId) {
+      itensCarregadosParaRef.current = null;
+      setQuantidades({});
+      setErrosQuantidade({});
+      setEstadoSalvamento("idle");
+      setErroSalvamento(null);
+      return;
+    }
+
+    if (!itensQuery.data || itensCarregadosParaRef.current === pedidoId) return;
+    const quantidadesCarregadas = Object.fromEntries(
+      itensQuery.data.map((item) => [item.materialId, String(item.quantidade)]),
+    );
+    setQuantidades(quantidadesCarregadas);
+    setErrosQuantidade({});
+    setEstadoSalvamento(itensQuery.data.length > 0 ? "saved" : "idle");
+    setErroSalvamento(null);
+    itensCarregadosParaRef.current = pedidoId;
+  }, [itensQuery.data, pedidoId]);
+
+  const materiaisFiltrados = useMemo(() => {
+    const termo = pesquisa.trim().toLocaleLowerCase();
+    const materiais = materiaisQuery.data ?? [];
+    if (!termo) return materiais;
+
+    return materiais.filter(
+      (material) =>
+        material.codigo.toLocaleLowerCase().includes(termo) ||
+        material.descricao.toLocaleLowerCase().includes(termo),
+    );
+  }, [materiaisQuery.data, pesquisa]);
+  const totalPaginas = Math.max(1, Math.ceil(materiaisFiltrados.length / itensPorPagina));
+  const paginaAtual = Math.min(pagina, totalPaginas);
+  const materiaisVisiveis = materiaisFiltrados.slice(
+    (paginaAtual - 1) * itensPorPagina,
+    paginaAtual * itensPorPagina,
+  );
+  const materiaisSelecionados = (materiaisQuery.data ?? []).filter(
+    (material) => Number(quantidades[material.id] ?? 0) > 0,
+  ).length;
+  const existemQuantidades = Object.values(quantidades).some((value) => Number(value) > 0);
+
+  function agendarSalvamento(atraso = 500) {
+    if (temporizadorRef.current !== null) window.clearTimeout(temporizadorRef.current);
+    temporizadorRef.current = window.setTimeout(() => {
+      temporizadorRef.current = null;
+      void descarregarAlteracoesRef.current();
+    }, atraso);
+  }
+
+  function alterarQuantidade(materialId: string, valor: string) {
+    if (!pedidoId) return;
+    if (!/^\d*$/.test(valor)) {
+      setErrosQuantidade((anteriores) => ({
+        ...anteriores,
+        [materialId]: "Informe somente números inteiros positivos.",
+      }));
+      return;
+    }
+
+    const quantidade = valor === "" ? 0 : Number(valor);
+    if (!Number.isSafeInteger(quantidade) || quantidade > 2_147_483_647) {
+      setErrosQuantidade((anteriores) => ({
+        ...anteriores,
+        [materialId]: "A quantidade excede o limite permitido.",
+      }));
+      return;
+    }
+
+    setErrosQuantidade((anteriores) => {
+      const seguintes = { ...anteriores };
+      delete seguintes[materialId];
+      return seguintes;
+    });
+    setQuantidades((anteriores) => ({ ...anteriores, [materialId]: valor }));
+    pedidoPendenteRef.current = pedidoId;
+    alteracoesPendentesRef.current.set(materialId, valor);
+    setErroSalvamento(null);
+    setEstadoSalvamento("saving");
+    agendarSalvamento();
+  }
+
+  async function voltarAosPedidos() {
+    if (!(await descarregarAlteracoesRef.current())) return;
+    await navigate({ search: { pedidoId: undefined } });
+  }
+
+  async function iniciarPedido() {
+    if (!categoria || !usuarioId || criacaoEmAndamentoRef.current) return;
+    criacaoEmAndamentoRef.current = true;
+    setCriandoPedido(true);
+    setErroCriacao(null);
+
+    try {
+      const pedido = await criarPedidoZeladoria(categoria.codigo);
+      await queryClient.invalidateQueries({
+        queryKey: ["pedidos-zeladoria", "em-andamento", categoria.codigo, usuarioId],
+      });
+      await navigate({ search: { pedidoId: pedido.id } });
+    } catch (error) {
+      setErroCriacao(mensagemErro(error));
+    } finally {
+      criacaoEmAndamentoRef.current = false;
+      setCriandoPedido(false);
+    }
+  }
+
+  function limparQuantidades() {
+    if (!pedidoId) return;
+    const idsSelecionados = Object.entries(quantidades)
+      .filter(([, value]) => Number(value) > 0)
+      .map(([materialId]) => materialId);
+    if (idsSelecionados.length === 0) return;
+
+    setQuantidades((anteriores) => {
+      const seguintes = { ...anteriores };
+      for (const materialId of idsSelecionados) seguintes[materialId] = "";
+      return seguintes;
+    });
+    setErrosQuantidade({});
+    pedidoPendenteRef.current = pedidoId;
+    for (const materialId of idsSelecionados) {
+      alteracoesPendentesRef.current.set(materialId, "");
+    }
+    setErroSalvamento(null);
+    setEstadoSalvamento("saving");
+    agendarSalvamento(0);
+  }
+
+  const categoriaCarregando = categoriaQuery.isLoading;
+  const categoriaErro = categoriaQuery.isError;
 
   return (
     <AppLayout
@@ -30,28 +376,25 @@ function PedidosDaCategoria() {
       <div className="mx-auto max-w-[1200px] space-y-5">
         <Button asChild variant="ghost" className="-ml-3">
           <Link to="/pedidos-zeladoria">
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft />
             Voltar às categorias
           </Link>
         </Button>
 
-        {query.isLoading ? (
+        {categoriaCarregando ? (
           <div
             role="status"
-            className="surface-card flex min-h-40 items-center justify-center p-8 text-sm text-muted-foreground"
+            className="surface-card flex min-h-40 items-center justify-center gap-3 p-8 text-sm text-muted-foreground"
           >
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
             Carregando categoria...
           </div>
-        ) : query.isError ? (
+        ) : categoriaErro ? (
           <Alert variant="destructive">
             <AlertTitle>Não foi possível carregar a categoria.</AlertTitle>
             <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-              <span>
-                {query.error instanceof Error
-                  ? query.error.message
-                  : "Ocorreu um erro ao consultar o Supabase."}
-              </span>
-              <Button variant="outline" onClick={() => void query.refetch()}>
+              <span>{mensagemErro(categoriaQuery.error)}</span>
+              <Button variant="outline" onClick={() => void categoriaQuery.refetch()}>
                 Tentar novamente
               </Button>
             </AlertDescription>
@@ -61,23 +404,369 @@ function PedidosDaCategoria() {
             <AlertTitle>Categoria indisponível</AlertTitle>
             <AlertDescription>A categoria não existe ou está inativa.</AlertDescription>
           </Alert>
+        ) : pedidoId ? (
+          <section className="space-y-5">
+            {pedidoQuery.isLoading ? (
+              <Carregando texto="Carregando pedido..." />
+            ) : pedidoQuery.isError ? (
+              <AlertaErro
+                titulo="Não foi possível abrir o pedido."
+                erro={pedidoQuery.error}
+                tentarNovamente={() => void pedidoQuery.refetch()}
+              />
+            ) : pedidoQuery.data ? (
+              <>
+                <Panel
+                  title={`Pedido ${pedidoQuery.data.identificador}`}
+                  description={`${rotuloStatus(pedidoQuery.data.status)} · atualizado em ${new Date(
+                    pedidoQuery.data.alteradoEm,
+                  ).toLocaleString("pt-BR")}`}
+                  bodyClassName="space-y-4 p-5 sm:p-6"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-sm text-muted-foreground">
+                      Materiais selecionados:{" "}
+                      <strong className="text-foreground">{materiaisSelecionados}</strong>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <EstadoDoSalvamento
+                        estado={estadoSalvamento}
+                        erro={erroSalvamento}
+                        tentarNovamente={() => void descarregarAlteracoesRef.current()}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!existemQuantidades}
+                        onClick={() => setDialogoLimparAberto(true)}
+                      >
+                        <Trash2 />
+                        Limpar quantidades
+                      </Button>
+                    </div>
+                  </div>
+
+                  {materiaisQuery.isLoading ? (
+                    <Carregando texto="Carregando materiais..." />
+                  ) : materiaisQuery.isError ? (
+                    <AlertaErro
+                      titulo="Não foi possível carregar os materiais."
+                      erro={materiaisQuery.error}
+                      tentarNovamente={() => void materiaisQuery.refetch()}
+                    />
+                  ) : itensQuery.isLoading ? (
+                    <Carregando texto="Carregando itens salvos..." />
+                  ) : itensQuery.isError ? (
+                    <AlertaErro
+                      titulo="Não foi possível carregar os itens deste pedido."
+                      erro={itensQuery.error}
+                      tentarNovamente={() => void itensQuery.refetch()}
+                    />
+                  ) : (
+                    <>
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="relative w-full sm:max-w-sm">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                          <Input
+                            type="search"
+                            value={pesquisa}
+                            onChange={(event) => {
+                              setPesquisa(event.target.value);
+                              setPagina(1);
+                            }}
+                            placeholder="Pesquisar por código ou descrição"
+                            aria-label="Pesquisar materiais por código ou descrição"
+                            className="pl-9"
+                          />
+                        </div>
+                        <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                          Itens por página
+                          <select
+                            value={itensPorPagina}
+                            onChange={(event) => {
+                              setItensPorPagina(Number(event.target.value));
+                              setPagina(1);
+                            }}
+                            className="h-9 rounded-md border border-input bg-background px-2 text-foreground"
+                            aria-label="Itens por página"
+                          >
+                            {[10, 20, 50].map((tamanho) => (
+                              <option key={tamanho} value={tamanho}>
+                                {tamanho}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="w-40">Código</TableHead>
+                            <TableHead>Descrição</TableHead>
+                            <TableHead className="w-36 text-right">Quantidade</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {materiaisVisiveis.map((material) => (
+                            <TableRow key={material.id}>
+                              <TableCell className="font-medium">{material.codigo}</TableCell>
+                              <TableCell>{material.descricao}</TableCell>
+                              <TableCell>
+                                <div className="ml-auto max-w-32">
+                                  <Input
+                                    type="text"
+                                    inputMode="numeric"
+                                    pattern="[0-9]*"
+                                    maxLength={10}
+                                    value={quantidades[material.id] ?? ""}
+                                    onChange={(event) =>
+                                      alterarQuantidade(material.id, event.target.value)
+                                    }
+                                    aria-label={`Quantidade para ${material.codigo} — ${material.descricao}`}
+                                    aria-invalid={Boolean(errosQuantidade[material.id])}
+                                    aria-describedby={
+                                      errosQuantidade[material.id]
+                                        ? `erro-quantidade-${material.id}`
+                                        : undefined
+                                    }
+                                    className="text-right"
+                                  />
+                                  {errosQuantidade[material.id] && (
+                                    <p
+                                      id={`erro-quantidade-${material.id}`}
+                                      className="mt-1 text-xs text-destructive"
+                                    >
+                                      {errosQuantidade[material.id]}
+                                    </p>
+                                  )}
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                          {materiaisFiltrados.length === 0 && (
+                            <TableRow>
+                              <TableCell
+                                colSpan={3}
+                                className="py-10 text-center text-muted-foreground"
+                              >
+                                {materiaisQuery.data?.length
+                                  ? "Nenhum material corresponde à pesquisa."
+                                  : "Nenhum material ativo está associado a esta categoria."}
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </TableBody>
+                      </Table>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
+                        <span>
+                          {materiaisFiltrados.length === 0
+                            ? "Nenhum material"
+                            : `Exibindo ${(paginaAtual - 1) * itensPorPagina + 1}–${Math.min(
+                                paginaAtual * itensPorPagina,
+                                materiaisFiltrados.length,
+                              )} de ${materiaisFiltrados.length}`}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={paginaAtual <= 1}
+                            onClick={() => setPagina((atual) => Math.max(1, atual - 1))}
+                            aria-label="Página anterior"
+                          >
+                            <ChevronLeft />
+                            Anterior
+                          </Button>
+                          <span aria-live="polite">
+                            Página {paginaAtual} de {totalPaginas}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={paginaAtual >= totalPaginas}
+                            onClick={() => setPagina((atual) => Math.min(totalPaginas, atual + 1))}
+                            aria-label="Próxima página"
+                          >
+                            Próxima
+                            <ChevronRight />
+                          </Button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </Panel>
+
+                <Button type="button" variant="outline" onClick={() => void voltarAosPedidos()}>
+                  <ArrowLeft />
+                  Voltar aos pedidos em andamento
+                </Button>
+              </>
+            ) : null}
+          </section>
         ) : (
-          <Panel
-            title={`Pedidos — ${categoria.nome}`}
-            description={`Categoria ${categoria.codigo}`}
-          >
-            <div className="flex flex-col items-center gap-3 py-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary-soft text-primary-dark">
-                <ClipboardList className="h-6 w-6" />
-              </div>
-              <p className="max-w-lg text-sm text-muted-foreground">
-                A página da categoria está pronta. O preenchimento e o gerenciamento dos pedidos não
-                fazem parte desta etapa.
-              </p>
-            </div>
-          </Panel>
+          <div className="space-y-5">
+            <Panel
+              title={`Pedidos — ${categoria.nome}`}
+              description={`Categoria ${categoria.codigo}. Você pode manter mais de um pedido em montagem.`}
+              bodyClassName="space-y-5 p-5 sm:p-6"
+            >
+              {erroCriacao && (
+                <Alert variant="destructive">
+                  <AlertTitle>Não foi possível iniciar o pedido.</AlertTitle>
+                  <AlertDescription>{erroCriacao}</AlertDescription>
+                </Alert>
+              )}
+              <Button type="button" onClick={() => void iniciarPedido()} disabled={criandoPedido}>
+                {criandoPedido ? <Loader2 className="animate-spin" /> : null}
+                {criandoPedido ? "Criando pedido..." : "Iniciar novo pedido"}
+              </Button>
+            </Panel>
+
+            <Panel
+              title="Pedidos em andamento"
+              description="Retome um pedido desta categoria para continuar a montagem."
+              bodyClassName="p-5 sm:p-6"
+            >
+              {pedidosQuery.isLoading ? (
+                <Carregando texto="Carregando pedidos..." />
+              ) : pedidosQuery.isError ? (
+                <AlertaErro
+                  titulo="Não foi possível carregar seus pedidos."
+                  erro={pedidosQuery.error}
+                  tentarNovamente={() => void pedidosQuery.refetch()}
+                />
+              ) : pedidosQuery.data?.length ? (
+                <ul className="divide-y divide-border">
+                  {pedidosQuery.data.map((pedido) => (
+                    <li
+                      key={pedido.id}
+                      className="flex flex-wrap items-center justify-between gap-3 py-4 first:pt-0 last:pb-0"
+                    >
+                      <div>
+                        <p className="font-semibold text-foreground">{pedido.identificador}</p>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          {rotuloStatus(pedido.status)} · atualizado em{" "}
+                          {new Date(pedido.alteradoEm).toLocaleString("pt-BR")}
+                        </p>
+                      </div>
+                      <Button asChild variant="outline">
+                        <Link
+                          to="/pedidos-zeladoria/$categoriaCodigo"
+                          params={{ categoriaCodigo }}
+                          search={{ pedidoId: pedido.id }}
+                        >
+                          Continuar pedido
+                        </Link>
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="rounded-xl border border-dashed border-border px-6 py-10 text-center text-sm text-muted-foreground">
+                  Você não tem pedidos em andamento nesta categoria.
+                </div>
+              )}
+            </Panel>
+          </div>
+        )}
+
+        {pedidoId && pedidoQuery.data && (
+          <AlertDialog open={dialogoLimparAberto} onOpenChange={setDialogoLimparAberto}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Limpar todas as quantidades?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Os materiais selecionados serão removidos deste pedido. Esta ação será salva
+                  automaticamente.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Manter quantidades</AlertDialogCancel>
+                <AlertDialogAction onClick={limparQuantidades}>
+                  Limpar quantidades
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         )}
       </div>
     </AppLayout>
   );
+}
+
+function Carregando({ texto }: { texto: string }) {
+  return (
+    <div
+      role="status"
+      className="flex min-h-28 items-center justify-center gap-3 text-sm text-muted-foreground"
+    >
+      <Loader2 className="h-5 w-5 animate-spin text-primary" />
+      {texto}
+    </div>
+  );
+}
+
+function AlertaErro({
+  titulo,
+  erro,
+  tentarNovamente,
+}: {
+  titulo: string;
+  erro: unknown;
+  tentarNovamente: () => void;
+}) {
+  return (
+    <Alert variant="destructive">
+      <AlertTitle>{titulo}</AlertTitle>
+      <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+        <span>{mensagemErro(erro)}</span>
+        <Button variant="outline" onClick={tentarNovamente}>
+          <RotateCw />
+          Tentar novamente
+        </Button>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function EstadoDoSalvamento({
+  estado,
+  erro,
+  tentarNovamente,
+}: {
+  estado: EstadoSalvamento;
+  erro: string | null;
+  tentarNovamente: () => void;
+}) {
+  if (estado === "saving") {
+    return (
+      <span role="status" className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Salvando...
+      </span>
+    );
+  }
+  if (estado === "saved") {
+    return (
+      <span role="status" className="inline-flex items-center gap-2 text-sm text-emerald-700">
+        <CircleCheck className="h-4 w-4" />
+        Salvo
+      </span>
+    );
+  }
+  if (estado === "error") {
+    return (
+      <span className="inline-flex max-w-full items-center gap-2 text-sm text-destructive">
+        <span role="alert">{erro ?? "Falha ao salvar."}</span>
+        <Button type="button" variant="outline" size="sm" onClick={tentarNovamente}>
+          Tentar novamente
+        </Button>
+      </span>
+    );
+  }
+  return <span className="text-sm text-muted-foreground">Nenhuma alteração pendente</span>;
 }
