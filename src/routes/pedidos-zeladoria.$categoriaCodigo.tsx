@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  Ban,
   ChevronLeft,
   ChevronRight,
   CircleCheck,
@@ -26,6 +27,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -38,6 +40,7 @@ import { Panel } from "@/components/ui-kit/PageSection";
 import { useAuth } from "@/lib/auth";
 import {
   buscarPedidoEmAndamento,
+  cancelarPedidoZeladoria,
   criarPedidoZeladoria,
   baixarCsvPedidoZeladoria,
   finalizarPedidoZeladoria,
@@ -125,6 +128,10 @@ function PedidosDaCategoria() {
   const [finalizandoPedido, setFinalizandoPedido] = useState(false);
   const [erroFinalizacao, setErroFinalizacao] = useState<string | null>(null);
   const [sucessoFinalizacao, setSucessoFinalizacao] = useState<string | null>(null);
+  const [dialogoCancelarAberto, setDialogoCancelarAberto] = useState(false);
+  const [motivoCancelamento, setMotivoCancelamento] = useState("");
+  const [cancelandoPedido, setCancelandoPedido] = useState(false);
+  const [erroCancelamento, setErroCancelamento] = useState<string | null>(null);
 
   const materiaisQuery = useQuery({
     queryKey: ["pedidos-zeladoria", "materiais", codigo],
@@ -167,6 +174,7 @@ function PedidosDaCategoria() {
   const geracaoCsvEmAndamentoRef = useRef(false);
   const operacaoRmEmAndamentoRef = useRef(false);
   const finalizacaoEmAndamentoRef = useRef(false);
+  const cancelamentoEmAndamentoRef = useRef(false);
   const itensCarregadosParaRef = useRef<string | null>(null);
 
   const descarregarAlteracoes = useCallback(async (): Promise<boolean> => {
@@ -300,6 +308,9 @@ function PedidosDaCategoria() {
     setDialogoFinalizarAberto(false);
     setErroFinalizacao(null);
     setSucessoFinalizacao(null);
+    setDialogoCancelarAberto(false);
+    setMotivoCancelamento("");
+    setErroCancelamento(null);
   }, [pedidoId]);
 
   const materiaisFiltrados = useMemo(() => {
@@ -700,6 +711,61 @@ function PedidosDaCategoria() {
     }
   }
 
+  async function cancelarPedido() {
+    const pedidoAtual = pedidoQuery.data;
+    const motivo = motivoCancelamento.trim();
+    if (
+      !pedidoId ||
+      !pedidoAtual ||
+      (pedidoAtual.status !== "em_montagem" && pedidoAtual.status !== "csv_gerado") ||
+      !motivo ||
+      cancelamentoEmAndamentoRef.current
+    ) {
+      return;
+    }
+
+    cancelamentoEmAndamentoRef.current = true;
+    setCancelandoPedido(true);
+    setErroCancelamento(null);
+
+    try {
+      const salvamentoConcluido = await descarregarAlteracoesRef.current();
+      if (!salvamentoConcluido) {
+        throw new Error(
+          "Não foi possível salvar as alterações pendentes. Corrija o erro e tente novamente.",
+        );
+      }
+
+      const resultadoPedido = await pedidoQuery.refetch();
+      if (resultadoPedido.isError || !resultadoPedido.data) {
+        throw resultadoPedido.error ?? new Error("Não foi possível atualizar o pedido.");
+      }
+
+      if (
+        resultadoPedido.data.status !== "em_montagem" &&
+        resultadoPedido.data.status !== "csv_gerado"
+      ) {
+        throw new Error("Este pedido não está mais disponível para cancelamento.");
+      }
+
+      const pedidoCancelado = await cancelarPedidoZeladoria(pedidoId, motivo);
+      queryClient.setQueryData(
+        ["pedidos-zeladoria", "pedido", pedidoId, codigo, usuarioId],
+        pedidoCancelado,
+      );
+      await queryClient.invalidateQueries({
+        queryKey: ["pedidos-zeladoria", "em-andamento", codigo, usuarioId],
+      });
+      setDialogoCancelarAberto(false);
+      setMotivoCancelamento("");
+    } catch (error) {
+      setErroCancelamento(mensagemErro(error));
+    } finally {
+      cancelamentoEmAndamentoRef.current = false;
+      setCancelandoPedido(false);
+    }
+  }
+
   const categoriaCarregando = categoriaQuery.isLoading;
   const categoriaErro = categoriaQuery.isError;
 
@@ -778,6 +844,23 @@ function PedidosDaCategoria() {
                         <Trash2 />
                         Limpar quantidades
                       </Button>
+                      {(pedidoQuery.data.status === "em_montagem" ||
+                        pedidoQuery.data.status === "csv_gerado") && (
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          disabled={
+                            cancelandoPedido || gerandoCsv || salvandoRm || finalizandoPedido
+                          }
+                          onClick={() => {
+                            setErroCancelamento(null);
+                            setDialogoCancelarAberto(true);
+                          }}
+                        >
+                          <Ban />
+                          Cancelar pedido
+                        </Button>
+                      )}
                     </div>
                   </div>
                   <div className="flex flex-col gap-3 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -985,6 +1068,22 @@ function PedidosDaCategoria() {
                             Consultar pedido
                           </Link>
                         </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {pedidoQuery.data.status === "cancelada" && (
+                    <Alert>
+                      <AlertTitle>Pedido cancelado</AlertTitle>
+                      <AlertDescription className="space-y-1">
+                        {pedidoQuery.data.canceladoEm && (
+                          <p>
+                            Cancelado em{" "}
+                            {new Date(pedidoQuery.data.canceladoEm).toLocaleString("pt-BR")}.
+                          </p>
+                        )}
+                        {pedidoQuery.data.motivoCancelamento && (
+                          <p>Motivo: {pedidoQuery.data.motivoCancelamento}</p>
+                        )}
                       </AlertDescription>
                     </Alert>
                   )}
@@ -1313,6 +1412,73 @@ function PedidosDaCategoria() {
             </AlertDialogContent>
           </AlertDialog>
         )}
+        {pedidoId &&
+          pedidoQuery.data &&
+          (pedidoQuery.data.status === "em_montagem" ||
+            pedidoQuery.data.status === "csv_gerado") && (
+            <AlertDialog
+              open={dialogoCancelarAberto}
+              onOpenChange={(aberto) => {
+                if (!aberto && !cancelandoPedido) {
+                  setDialogoCancelarAberto(false);
+                  setErroCancelamento(null);
+                }
+              }}
+            >
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Confirmar cancelamento do pedido?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Confirma cancelar o pedido {pedidoQuery.data.identificador}? Esta ação não
+                    poderá ser desfeita.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <div className="space-y-2">
+                  <label htmlFor="motivo-cancelamento" className="text-sm font-medium">
+                    Motivo do cancelamento <span aria-hidden="true">*</span>
+                  </label>
+                  <Textarea
+                    id="motivo-cancelamento"
+                    required
+                    value={motivoCancelamento}
+                    disabled={cancelandoPedido}
+                    onChange={(event) => {
+                      setMotivoCancelamento(event.target.value);
+                      setErroCancelamento(null);
+                    }}
+                    placeholder="Descreva o motivo do cancelamento"
+                    aria-invalid={Boolean(erroCancelamento)}
+                    aria-describedby={erroCancelamento ? "erro-cancelamento" : undefined}
+                  />
+                </div>
+                {erroCancelamento && (
+                  <Alert id="erro-cancelamento" variant="destructive">
+                    <AlertTitle>Não foi possível cancelar o pedido.</AlertTitle>
+                    <AlertDescription>{erroCancelamento}</AlertDescription>
+                  </Alert>
+                )}
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={cancelandoPedido}>Desistir</AlertDialogCancel>
+                  <AlertDialogAction
+                    disabled={cancelandoPedido || !motivoCancelamento.trim()}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      void cancelarPedido();
+                    }}
+                  >
+                    {cancelandoPedido ? (
+                      <>
+                        <Loader2 className="animate-spin" />
+                        Cancelando...
+                      </>
+                    ) : (
+                      "Confirmar cancelamento"
+                    )}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          )}
       </div>
     </AppLayout>
   );
