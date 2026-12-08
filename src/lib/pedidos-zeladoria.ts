@@ -17,10 +17,15 @@ export interface MaterialZeladoria {
 export type StatusPedidoZeladoria =
   "em_montagem" | "csv_gerado" | "rm_vinculada" | "finalizada" | "cancelada";
 
+const PEDIDO_SELECT =
+  "id, identificador, categoria_codigo, status, criado_por, conteudo_versao, csv_conteudo_versao, rm, rm_original, rm_vinculada_por, rm_vinculada_em, rm_corrigida_de, rm_corrigida_por, rm_corrigida_em, finalizado_por, finalizado_em, criado_em, alterado_em";
+
 export interface PedidoZeladoria {
   id: string;
   identificador: string;
+  categoriaCodigo: number;
   status: StatusPedidoZeladoria;
+  criadoPor: string;
   conteudoVersao: number;
   csvConteudoVersao: number | null;
   rm: string | null;
@@ -30,6 +35,8 @@ export interface PedidoZeladoria {
   rmCorrigidaDe: string | null;
   rmCorrigidaPor: string | null;
   rmCorrigidaEm: string | null;
+  finalizadoPor: string | null;
+  finalizadoEm: string | null;
   criadoEm: string;
   alteradoEm: string;
 }
@@ -37,7 +44,28 @@ export interface PedidoZeladoria {
 export interface ItemPedidoZeladoria {
   materialId: string;
   codigoMaterialSnapshot: string;
+  descricaoMaterialSnapshot: string;
   quantidade: number;
+}
+
+export interface PedidoFinalizadoZeladoria {
+  id: string;
+  identificador: string;
+  categoriaCodigo: number;
+  categoriaNome: string;
+  criadorNome: string;
+  rm: string;
+  criadoEm: string;
+  finalizadoEm: string;
+}
+
+export interface DetalhePedidoFinalizadoZeladoria extends PedidoFinalizadoZeladoria {
+  itens: Array<{
+    id: string;
+    codigo: string;
+    descricao: string;
+    quantidade: number;
+  }>;
 }
 
 function parseCategoriaZeladoria(value: unknown): CategoriaZeladoria {
@@ -79,7 +107,9 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
   const row = value as Record<string, unknown>;
   const id = row["id"];
   const identificador = row["identificador"];
+  const categoriaCodigo = row["categoria_codigo"];
   const status = row["status"];
+  const criadoPor = row["criado_por"];
   const conteudoVersao = row["conteudo_versao"];
   const csvConteudoVersao = row["csv_conteudo_versao"];
   const rm = row["rm"];
@@ -89,17 +119,21 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
   const rmCorrigidaDe = row["rm_corrigida_de"];
   const rmCorrigidaPor = row["rm_corrigida_por"];
   const rmCorrigidaEm = row["rm_corrigida_em"];
+  const finalizadoPor = row["finalizado_por"];
+  const finalizadoEm = row["finalizado_em"];
   const criadoEm = row["criado_em"];
   const alteradoEm = row["alterado_em"];
 
   if (
     typeof id !== "string" ||
     typeof identificador !== "string" ||
+    typeof categoriaCodigo !== "number" ||
     (status !== "em_montagem" &&
       status !== "csv_gerado" &&
       status !== "rm_vinculada" &&
       status !== "finalizada" &&
       status !== "cancelada") ||
+    typeof criadoPor !== "string" ||
     typeof conteudoVersao !== "number" ||
     !Number.isSafeInteger(conteudoVersao) ||
     conteudoVersao <= 0 ||
@@ -114,6 +148,8 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
     (rmCorrigidaDe !== null && typeof rmCorrigidaDe !== "string") ||
     (rmCorrigidaPor !== null && typeof rmCorrigidaPor !== "string") ||
     (rmCorrigidaEm !== null && typeof rmCorrigidaEm !== "string") ||
+    (finalizadoPor !== null && typeof finalizadoPor !== "string") ||
+    (finalizadoEm !== null && typeof finalizadoEm !== "string") ||
     typeof criadoEm !== "string" ||
     typeof alteradoEm !== "string"
   ) {
@@ -123,7 +159,9 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
   return {
     id,
     identificador,
+    categoriaCodigo,
     status,
+    criadoPor,
     conteudoVersao,
     csvConteudoVersao,
     rm,
@@ -133,6 +171,8 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
     rmCorrigidaDe,
     rmCorrigidaPor,
     rmCorrigidaEm,
+    finalizadoPor,
+    finalizadoEm,
     criadoEm,
     alteradoEm,
   };
@@ -146,10 +186,12 @@ function parseItemPedidoZeladoria(value: unknown): ItemPedidoZeladoria {
   const row = value as Record<string, unknown>;
   const materialId = row["material_id"];
   const codigoMaterialSnapshot = row["codigo_material_snapshot"];
+  const descricaoMaterialSnapshot = row["descricao_material_snapshot"];
   const quantidade = row["quantidade"];
   if (
     typeof materialId !== "string" ||
     typeof codigoMaterialSnapshot !== "string" ||
+    typeof descricaoMaterialSnapshot !== "string" ||
     typeof quantidade !== "number" ||
     !Number.isSafeInteger(quantidade) ||
     quantidade <= 0
@@ -157,7 +199,7 @@ function parseItemPedidoZeladoria(value: unknown): ItemPedidoZeladoria {
     throw new Error("O Supabase retornou um item de pedido com dados inválidos.");
   }
 
-  return { materialId, codigoMaterialSnapshot, quantidade };
+  return { materialId, codigoMaterialSnapshot, descricaoMaterialSnapshot, quantidade };
 }
 
 async function listarCategoriasAtivas(): Promise<CategoriaZeladoria[]> {
@@ -213,9 +255,7 @@ export async function listarPedidosEmAndamento(
 ): Promise<PedidoZeladoria[]> {
   const { data, error } = await supabase
     .from("zel_pedidos")
-    .select(
-      "id, identificador, status, conteudo_versao, csv_conteudo_versao, rm, rm_original, rm_vinculada_por, rm_vinculada_em, rm_corrigida_de, rm_corrigida_por, rm_corrigida_em, criado_em, alterado_em",
-    )
+    .select(PEDIDO_SELECT)
     .eq("categoria_codigo", categoriaCodigo)
     .eq("criado_por", usuarioId)
     .in("status", ["em_montagem", "csv_gerado", "rm_vinculada"])
@@ -232,9 +272,7 @@ export async function buscarPedidoEmAndamento(
 ): Promise<PedidoZeladoria> {
   const { data, error } = await supabase
     .from("zel_pedidos")
-    .select(
-      "id, identificador, status, conteudo_versao, csv_conteudo_versao, rm, rm_original, rm_vinculada_por, rm_vinculada_em, rm_corrigida_de, rm_corrigida_por, rm_corrigida_em, criado_em, alterado_em",
-    )
+    .select(PEDIDO_SELECT)
     .eq("id", pedidoId)
     .eq("categoria_codigo", categoriaCodigo)
     .eq("criado_por", usuarioId)
@@ -254,7 +292,7 @@ export async function buscarPedidoEmAndamento(
 export async function listarItensDoPedido(pedidoId: string): Promise<ItemPedidoZeladoria[]> {
   const { data, error } = await supabase
     .from("zel_pedido_itens")
-    .select("material_id, codigo_material_snapshot, quantidade")
+    .select("material_id, codigo_material_snapshot, descricao_material_snapshot, quantidade")
     .eq("pedido_id", pedidoId);
 
   if (error) throw error;
@@ -265,9 +303,7 @@ export async function criarPedidoZeladoria(categoriaCodigo: number): Promise<Ped
   const { data, error } = await supabase
     .from("zel_pedidos")
     .insert({ categoria_codigo: categoriaCodigo })
-    .select(
-      "id, identificador, status, conteudo_versao, csv_conteudo_versao, rm, rm_original, rm_vinculada_por, rm_vinculada_em, rm_corrigida_de, rm_corrigida_por, rm_corrigida_em, criado_em, alterado_em",
-    )
+    .select(PEDIDO_SELECT)
     .single();
 
   if (error) throw error;
@@ -357,6 +393,169 @@ export async function vincularRmPedidoZeladoria(
     throw new Error("O Supabase não retornou o pedido atualizado após a operação da RM.");
   }
   return parsePedidoZeladoria(registro);
+}
+
+export async function finalizarPedidoZeladoria(pedidoId: string): Promise<PedidoZeladoria> {
+  const { data, error } = await supabase.rpc("zel_finalizar_pedido", {
+    p_pedido_id: pedidoId,
+  });
+  if (error) throw error;
+
+  const registro = Array.isArray(data) ? data[0] : data;
+  if (!registro) {
+    throw new Error("O Supabase não retornou o pedido finalizado.");
+  }
+  return parsePedidoZeladoria(registro);
+}
+
+function parsePedidoFinalizado(
+  value: unknown,
+): Omit<PedidoFinalizadoZeladoria, "categoriaNome" | "criadorNome"> {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("O Supabase retornou um pedido finalizado em formato inválido.");
+  }
+  const row = value as Record<string, unknown>;
+  const id = row["id"];
+  const identificador = row["identificador"];
+  const categoriaCodigo = row["categoria_codigo"];
+  const rm = row["rm"];
+  const criadoEm = row["criado_em"];
+  const finalizadoEm = row["finalizado_em"];
+
+  if (
+    typeof id !== "string" ||
+    typeof identificador !== "string" ||
+    typeof categoriaCodigo !== "number" ||
+    typeof rm !== "string" ||
+    typeof criadoEm !== "string" ||
+    typeof finalizadoEm !== "string"
+  ) {
+    throw new Error("O Supabase retornou dados incompletos do pedido finalizado.");
+  }
+
+  return { id, identificador, categoriaCodigo, rm, criadoEm, finalizadoEm };
+}
+
+function parseNomeCriadorPedido(value: unknown): { identificador: string; criadorNome: string } {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("O Supabase retornou o nome do criador em formato inválido.");
+  }
+
+  const row = value as Record<string, unknown>;
+  const identificador = row["identificador"];
+  const criadorNome = row["criador_nome"];
+  if (typeof identificador !== "string" || typeof criadorNome !== "string" || !criadorNome.trim()) {
+    throw new Error("O Supabase retornou dados incompletos do criador do pedido.");
+  }
+
+  return { identificador, criadorNome };
+}
+
+async function enriquecerPedidosFinalizados(
+  pedidos: Array<Omit<PedidoFinalizadoZeladoria, "categoriaNome" | "criadorNome">>,
+): Promise<PedidoFinalizadoZeladoria[]> {
+  if (pedidos.length === 0) return [];
+
+  const categorias = [...new Set(pedidos.map((pedido) => pedido.categoriaCodigo))];
+  const [criadoresResult, categoriasResult] = await Promise.all([
+    supabase.rpc("zel_listar_nomes_criadores_historico", {
+      p_identificadores: pedidos.map((pedido) => pedido.identificador),
+    }),
+    supabase.from("zel_categorias").select("codigo, nome").in("codigo", categorias),
+  ]);
+  if (criadoresResult.error) throw criadoresResult.error;
+  if (categoriasResult.error) throw categoriasResult.error;
+
+  const nomesCriadores = new Map(
+    ((criadoresResult.data ?? []) as unknown[])
+      .map(parseNomeCriadorPedido)
+      .map(({ identificador, criadorNome }) => [identificador, criadorNome]),
+  );
+  const nomesCategorias = new Map(
+    (categoriasResult.data ?? []).map((categoria) => [categoria.codigo, categoria.nome]),
+  );
+
+  return pedidos.map((pedido) => {
+    const criadorNome = nomesCriadores.get(pedido.identificador);
+    if (!criadorNome) {
+      throw new Error(`O Supabase não retornou o criador do pedido ${pedido.identificador}.`);
+    }
+
+    return {
+      ...pedido,
+      criadorNome,
+      categoriaNome:
+        nomesCategorias.get(pedido.categoriaCodigo) ?? `Categoria ${pedido.categoriaCodigo}`,
+    };
+  });
+}
+
+export async function listarPedidosFinalizadosZeladoria(
+  inicio: number,
+  limite: number,
+): Promise<{ pedidos: PedidoFinalizadoZeladoria[]; total: number }> {
+  const { data, error, count } = await supabase
+    .from("zel_pedidos")
+    .select("id, identificador, categoria_codigo, rm, criado_em, finalizado_em", {
+      count: "exact",
+    })
+    .eq("status", "finalizada")
+    .order("finalizado_em", { ascending: false })
+    .range(inicio, inicio + limite - 1);
+  if (error) throw error;
+
+  const pedidos = ((data ?? []) as unknown[]).map(parsePedidoFinalizado);
+  return {
+    pedidos: await enriquecerPedidosFinalizados(pedidos),
+    total: count ?? 0,
+  };
+}
+
+export async function buscarPedidoFinalizadoZeladoria(
+  pedidoId: string,
+): Promise<DetalhePedidoFinalizadoZeladoria> {
+  const { data, error } = await supabase
+    .from("zel_pedidos")
+    .select("id, identificador, categoria_codigo, rm, criado_em, finalizado_em")
+    .eq("id", pedidoId)
+    .eq("status", "finalizada")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) {
+    throw new Error("Pedido finalizado não encontrado ou indisponível para consulta.");
+  }
+
+  const [pedido] = await enriquecerPedidosFinalizados([parsePedidoFinalizado(data)]);
+  const { data: itensData, error: erroItens } = await supabase
+    .from("zel_pedido_itens")
+    .select("id, codigo_material_snapshot, descricao_material_snapshot, quantidade")
+    .eq("pedido_id", pedidoId)
+    .order("codigo_material_snapshot");
+  if (erroItens) throw erroItens;
+
+  const itens = ((itensData ?? []) as unknown[]).map((value) => {
+    if (typeof value !== "object" || value === null) {
+      throw new Error("O Supabase retornou um item finalizado em formato inválido.");
+    }
+    const row = value as Record<string, unknown>;
+    const id = row["id"];
+    const codigo = row["codigo_material_snapshot"];
+    const descricao = row["descricao_material_snapshot"];
+    const quantidade = row["quantidade"];
+    if (
+      typeof id !== "string" ||
+      typeof codigo !== "string" ||
+      typeof descricao !== "string" ||
+      typeof quantidade !== "number" ||
+      !Number.isSafeInteger(quantidade) ||
+      quantidade <= 0
+    ) {
+      throw new Error("O Supabase retornou um item finalizado com dados inválidos.");
+    }
+    return { id, codigo, descricao, quantidade };
+  });
+
+  return { ...pedido, itens };
 }
 
 export function montarCsvPedidoZeladoria(itens: ItemPedidoZeladoria[]): string {

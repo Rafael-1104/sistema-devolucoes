@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowUpRight, Loader2, Settings2 } from "lucide-react";
+import { ArrowRight, ArrowUpRight, History, Loader2, Settings2 } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -33,14 +33,22 @@ function PedidosZeladoria() {
           description="Escolha a categoria para acessar seus pedidos."
           bodyClassName="p-5 sm:p-6"
           action={
-            administrador.data === true ? (
+            <div className="flex flex-wrap items-center gap-2">
               <Button asChild variant="outline" size="sm">
-                <Link to="/pedidos-zeladoria/materiais">
-                  <Settings2 />
-                  Gerenciar materiais
+                <Link to="/pedidos-zeladoria/historico">
+                  <History />
+                  Histórico de pedidos
                 </Link>
               </Button>
-            ) : undefined
+              {administrador.data === true && (
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/pedidos-zeladoria/materiais">
+                    <Settings2 />
+                    Gerenciar materiais
+                  </Link>
+                </Button>
+              )}
+            </div>
           }
         >
           {query.isLoading ? (

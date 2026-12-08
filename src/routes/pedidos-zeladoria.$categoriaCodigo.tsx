@@ -40,6 +40,7 @@ import {
   buscarPedidoEmAndamento,
   criarPedidoZeladoria,
   baixarCsvPedidoZeladoria,
+  finalizarPedidoZeladoria,
   listarItensDoPedido,
   listarMateriaisAtivosDaCategoria,
   listarPedidosEmAndamento,
@@ -120,6 +121,10 @@ function PedidosDaCategoria() {
   const [salvandoRm, setSalvandoRm] = useState(false);
   const [erroRm, setErroRm] = useState<string | null>(null);
   const [sucessoRm, setSucessoRm] = useState<string | null>(null);
+  const [dialogoFinalizarAberto, setDialogoFinalizarAberto] = useState(false);
+  const [finalizandoPedido, setFinalizandoPedido] = useState(false);
+  const [erroFinalizacao, setErroFinalizacao] = useState<string | null>(null);
+  const [sucessoFinalizacao, setSucessoFinalizacao] = useState<string | null>(null);
 
   const materiaisQuery = useQuery({
     queryKey: ["pedidos-zeladoria", "materiais", codigo],
@@ -161,6 +166,7 @@ function PedidosDaCategoria() {
   const criacaoEmAndamentoRef = useRef(false);
   const geracaoCsvEmAndamentoRef = useRef(false);
   const operacaoRmEmAndamentoRef = useRef(false);
+  const finalizacaoEmAndamentoRef = useRef(false);
   const itensCarregadosParaRef = useRef<string | null>(null);
 
   const descarregarAlteracoes = useCallback(async (): Promise<boolean> => {
@@ -291,6 +297,9 @@ function PedidosDaCategoria() {
     setAcaoRmPendente(null);
     setErroRm(null);
     setSucessoRm(null);
+    setDialogoFinalizarAberto(false);
+    setErroFinalizacao(null);
+    setSucessoFinalizacao(null);
   }, [pedidoId]);
 
   const materiaisFiltrados = useMemo(() => {
@@ -625,6 +634,72 @@ function PedidosDaCategoria() {
     }
   }
 
+  async function finalizarPedido() {
+    const pedidoAtual = pedidoQuery.data;
+    if (
+      !pedidoId ||
+      !pedidoAtual ||
+      pedidoAtual.status !== "rm_vinculada" ||
+      !pedidoAtual.rm ||
+      finalizacaoEmAndamentoRef.current
+    ) {
+      return;
+    }
+
+    finalizacaoEmAndamentoRef.current = true;
+    setFinalizandoPedido(true);
+    setErroFinalizacao(null);
+    setSucessoFinalizacao(null);
+
+    try {
+      const salvamentoConcluido = await descarregarAlteracoesRef.current();
+      if (!salvamentoConcluido) {
+        throw new Error(
+          "Não foi possível salvar as alterações pendentes. Corrija o erro e tente novamente.",
+        );
+      }
+
+      const resultadoPedido = await pedidoQuery.refetch();
+      if (resultadoPedido.isError || !resultadoPedido.data) {
+        throw resultadoPedido.error ?? new Error("Não foi possível atualizar o pedido.");
+      }
+
+      const pedidoAtualizado = resultadoPedido.data;
+      if (
+        pedidoAtualizado.status !== "rm_vinculada" ||
+        !pedidoAtualizado.rm ||
+        pedidoAtualizado.csvConteudoVersao === null ||
+        pedidoAtualizado.csvConteudoVersao !== pedidoAtualizado.conteudoVersao
+      ) {
+        throw new Error(
+          "O pedido não está mais disponível para finalização ou o CSV está desatualizado.",
+        );
+      }
+
+      const pedidoFinalizado = await finalizarPedidoZeladoria(pedidoId);
+      if (pedidoFinalizado.status !== "finalizada" || !pedidoFinalizado.finalizadoEm) {
+        throw new Error("O Supabase não confirmou o status e a data de finalização do pedido.");
+      }
+      queryClient.setQueryData(
+        ["pedidos-zeladoria", "pedido", pedidoId, codigo, usuarioId],
+        pedidoFinalizado,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["pedidos-zeladoria", "em-andamento", codigo, usuarioId],
+      });
+      setDialogoFinalizarAberto(false);
+      setSucessoFinalizacao(
+        `Pedido finalizado em ${new Date(pedidoFinalizado.finalizadoEm).toLocaleString("pt-BR")}.`,
+      );
+    } catch (error) {
+      setErroFinalizacao(mensagemErro(error));
+      setDialogoFinalizarAberto(false);
+    } finally {
+      finalizacaoEmAndamentoRef.current = false;
+      setFinalizandoPedido(false);
+    }
+  }
+
   const categoriaCarregando = categoriaQuery.isLoading;
   const categoriaErro = categoriaQuery.isError;
 
@@ -861,6 +936,64 @@ function PedidosDaCategoria() {
                       </Alert>
                     )}
                   </Panel>
+
+                  {pedidoQuery.data.status === "rm_vinculada" && (
+                    <Panel
+                      title="Finalização"
+                      description="Após finalizar, o pedido ficará bloqueado para alterações."
+                      bodyClassName="space-y-4 p-5 sm:p-6"
+                    >
+                      <p className="text-sm text-muted-foreground">
+                        A RM {pedidoQuery.data.rm ?? "—"} está vinculada. Confirme a finalização
+                        para concluir o pedido.
+                      </p>
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setErroFinalizacao(null);
+                          setDialogoFinalizarAberto(true);
+                        }}
+                        disabled={
+                          finalizandoPedido ||
+                          !pedidoQuery.data.rm ||
+                          pedidoQuery.data.csvConteudoVersao === null ||
+                          pedidoQuery.data.csvConteudoVersao !== pedidoQuery.data.conteudoVersao
+                        }
+                      >
+                        {finalizandoPedido ? <Loader2 className="animate-spin" /> : <CircleCheck />}
+                        {finalizandoPedido ? "Finalizando pedido..." : "Finalizar pedido"}
+                      </Button>
+                      {erroFinalizacao && (
+                        <Alert variant="destructive">
+                          <AlertTitle>Não foi possível finalizar o pedido.</AlertTitle>
+                          <AlertDescription>{erroFinalizacao}</AlertDescription>
+                        </Alert>
+                      )}
+                    </Panel>
+                  )}
+                  {pedidoQuery.data.status === "finalizada" && (
+                    <Alert>
+                      <AlertTitle>Pedido finalizado</AlertTitle>
+                      <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+                        <span>
+                          {pedidoQuery.data.finalizadoEm
+                            ? `Finalizado em ${new Date(pedidoQuery.data.finalizadoEm).toLocaleString("pt-BR")}.`
+                            : "O pedido está finalizado."}
+                        </span>
+                        <Button asChild variant="outline">
+                          <Link to="/pedidos-zeladoria/historico" search={{ pedidoId: pedidoId }}>
+                            Consultar pedido
+                          </Link>
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {sucessoFinalizacao && pedidoQuery.data.status !== "finalizada" && (
+                    <Alert>
+                      <AlertTitle>Pedido finalizado</AlertTitle>
+                      <AlertDescription>{sucessoFinalizacao}</AlertDescription>
+                    </Alert>
+                  )}
 
                   {materiaisQuery.isLoading ? (
                     <Carregando texto="Carregando materiais..." />
@@ -1145,6 +1278,36 @@ function PedidosDaCategoria() {
                   }}
                 >
                   {salvandoRm ? "Salvando..." : "Confirmar"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+        {pedidoId && pedidoQuery.data?.status === "rm_vinculada" && (
+          <AlertDialog
+            open={dialogoFinalizarAberto}
+            onOpenChange={(aberto) => {
+              if (!aberto && !finalizandoPedido) setDialogoFinalizarAberto(false);
+            }}
+          >
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Confirmar finalização do pedido?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Confirma finalizar o pedido {pedidoQuery.data.identificador} com a RM{" "}
+                  {pedidoQuery.data.rm}? Após a finalização, o pedido não poderá mais ser alterado.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={finalizandoPedido}>Voltar</AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={finalizandoPedido}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void finalizarPedido();
+                  }}
+                >
+                  {finalizandoPedido ? "Finalizando..." : "Finalizar pedido"}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
