@@ -1,45 +1,8 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import {
-  LayoutDashboard,
-  PackagePlus,
-  PackageSearch,
-  FileText,
-  Search,
-  History,
-  PanelLeftClose,
-  PanelLeftOpen,
-  type LucideIcon,
-} from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-
-type Item = { label: string; to: string; icon: LucideIcon };
-type Group = { title: string; items: Item[] };
-
-export const navGroups: Group[] = [
-  {
-    title: "Navegação",
-    items: [{ label: "Visão geral", to: "/", icon: LayoutDashboard }],
-  },
-  {
-    title: "Operações",
-    items: [
-      { label: "Nova devolução", to: "/nova-devolucao", icon: PackagePlus },
-      { label: "Devoluções", to: "/devolucoes", icon: PackageSearch },
-    ],
-  },
-  {
-    title: "Consulta",
-    items: [
-      { label: "Consulta de Código", to: "/consulta-codigo", icon: Search },
-      { label: "Histórico de Material", to: "/historico-material", icon: History },
-    ],
-  },
-  {
-    title: "Documentos",
-    items: [{ label: "Relatórios", to: "/relatorios", icon: FileText }],
-  },
-];
+import { isNavItemActive, navGroups } from "./navigation";
 
 export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -119,7 +82,7 @@ export function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle:
             )}
             <ul className={cn("space-y-1.5", collapsed && "flex flex-col items-center")}>
               {group.items.map((item) => {
-                const active = pathname === item.to;
+                const active = isNavItemActive(pathname, item.to);
                 return (
                   <li key={item.to} className={cn(collapsed && "w-full flex justify-center")}>
                     <Link

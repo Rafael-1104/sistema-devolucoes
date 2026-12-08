@@ -17,8 +17,11 @@ import { Route as DiagnosticoRouteImport } from './routes/diagnostico'
 import { Route as HistoricoMaterialRouteImport } from './routes/historico-material'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as NovaDevolucaoRouteImport } from './routes/nova-devolucao'
+import { Route as PedidosZeladoriaRouteImport } from './routes/pedidos-zeladoria'
 import { Route as RelatoriosRouteImport } from './routes/relatorios'
 import { Route as UsuariosRouteImport } from './routes/usuarios'
+import { Route as PedidosZeladoriaIndexRouteImport } from './routes/pedidos-zeladoria.index'
+import { Route as PedidosZeladoriaCategoriaCodigoRouteImport } from './routes/pedidos-zeladoria.$categoriaCodigo'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -60,6 +63,11 @@ const NovaDevolucaoRoute = NovaDevolucaoRouteImport.update({
   path: '/nova-devolucao',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PedidosZeladoriaRoute = PedidosZeladoriaRouteImport.update({
+  id: '/pedidos-zeladoria',
+  path: '/pedidos-zeladoria',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RelatoriosRoute = RelatoriosRouteImport.update({
   id: '/relatorios',
   path: '/relatorios',
@@ -70,6 +78,17 @@ const UsuariosRoute = UsuariosRouteImport.update({
   path: '/usuarios',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PedidosZeladoriaIndexRoute = PedidosZeladoriaIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => PedidosZeladoriaRoute,
+} as any)
+const PedidosZeladoriaCategoriaCodigoRoute =
+  PedidosZeladoriaCategoriaCodigoRouteImport.update({
+    id: '/$categoriaCodigo',
+    path: '/$categoriaCodigo',
+    getParentRoute: () => PedidosZeladoriaRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -80,8 +99,11 @@ export interface FileRoutesByFullPath {
   '/historico-material': typeof HistoricoMaterialRoute
   '/login': typeof LoginRoute
   '/nova-devolucao': typeof NovaDevolucaoRoute
+  '/pedidos-zeladoria': typeof PedidosZeladoriaRouteWithChildren
   '/relatorios': typeof RelatoriosRoute
   '/usuarios': typeof UsuariosRoute
+  '/pedidos-zeladoria/$categoriaCodigo': typeof PedidosZeladoriaCategoriaCodigoRoute
+  '/pedidos-zeladoria/': typeof PedidosZeladoriaIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -94,6 +116,8 @@ export interface FileRoutesByTo {
   '/nova-devolucao': typeof NovaDevolucaoRoute
   '/relatorios': typeof RelatoriosRoute
   '/usuarios': typeof UsuariosRoute
+  '/pedidos-zeladoria/$categoriaCodigo': typeof PedidosZeladoriaCategoriaCodigoRoute
+  '/pedidos-zeladoria': typeof PedidosZeladoriaIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -105,8 +129,11 @@ export interface FileRoutesById {
   '/historico-material': typeof HistoricoMaterialRoute
   '/login': typeof LoginRoute
   '/nova-devolucao': typeof NovaDevolucaoRoute
+  '/pedidos-zeladoria': typeof PedidosZeladoriaRouteWithChildren
   '/relatorios': typeof RelatoriosRoute
   '/usuarios': typeof UsuariosRoute
+  '/pedidos-zeladoria/$categoriaCodigo': typeof PedidosZeladoriaCategoriaCodigoRoute
+  '/pedidos-zeladoria/': typeof PedidosZeladoriaIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -119,8 +146,11 @@ export interface FileRouteTypes {
     | '/historico-material'
     | '/login'
     | '/nova-devolucao'
+    | '/pedidos-zeladoria'
     | '/relatorios'
     | '/usuarios'
+    | '/pedidos-zeladoria/$categoriaCodigo'
+    | '/pedidos-zeladoria/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -133,6 +163,8 @@ export interface FileRouteTypes {
     | '/nova-devolucao'
     | '/relatorios'
     | '/usuarios'
+    | '/pedidos-zeladoria/$categoriaCodigo'
+    | '/pedidos-zeladoria'
   id:
     | '__root__'
     | '/'
@@ -143,8 +175,11 @@ export interface FileRouteTypes {
     | '/historico-material'
     | '/login'
     | '/nova-devolucao'
+    | '/pedidos-zeladoria'
     | '/relatorios'
     | '/usuarios'
+    | '/pedidos-zeladoria/$categoriaCodigo'
+    | '/pedidos-zeladoria/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -156,6 +191,7 @@ export interface RootRouteChildren {
   HistoricoMaterialRoute: typeof HistoricoMaterialRoute
   LoginRoute: typeof LoginRoute
   NovaDevolucaoRoute: typeof NovaDevolucaoRoute
+  PedidosZeladoriaRoute: typeof PedidosZeladoriaRouteWithChildren
   RelatoriosRoute: typeof RelatoriosRoute
   UsuariosRoute: typeof UsuariosRoute
 }
@@ -218,6 +254,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof NovaDevolucaoRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pedidos-zeladoria': {
+      id: '/pedidos-zeladoria'
+      path: '/pedidos-zeladoria'
+      fullPath: '/pedidos-zeladoria'
+      preLoaderRoute: typeof PedidosZeladoriaRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/relatorios': {
       id: '/relatorios'
       path: '/relatorios'
@@ -232,8 +275,35 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof UsuariosRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pedidos-zeladoria/': {
+      id: '/pedidos-zeladoria/'
+      path: '/'
+      fullPath: '/pedidos-zeladoria/'
+      preLoaderRoute: typeof PedidosZeladoriaIndexRouteImport
+      parentRoute: typeof PedidosZeladoriaRoute
+    }
+    '/pedidos-zeladoria/$categoriaCodigo': {
+      id: '/pedidos-zeladoria/$categoriaCodigo'
+      path: '/$categoriaCodigo'
+      fullPath: '/pedidos-zeladoria/$categoriaCodigo'
+      preLoaderRoute: typeof PedidosZeladoriaCategoriaCodigoRouteImport
+      parentRoute: typeof PedidosZeladoriaRoute
+    }
   }
 }
+
+interface PedidosZeladoriaRouteChildren {
+  PedidosZeladoriaCategoriaCodigoRoute: typeof PedidosZeladoriaCategoriaCodigoRoute
+  PedidosZeladoriaIndexRoute: typeof PedidosZeladoriaIndexRoute
+}
+
+const PedidosZeladoriaRouteChildren: PedidosZeladoriaRouteChildren = {
+  PedidosZeladoriaCategoriaCodigoRoute: PedidosZeladoriaCategoriaCodigoRoute,
+  PedidosZeladoriaIndexRoute: PedidosZeladoriaIndexRoute,
+}
+
+const PedidosZeladoriaRouteWithChildren =
+  PedidosZeladoriaRoute._addFileChildren(PedidosZeladoriaRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
@@ -244,6 +314,7 @@ const rootRouteChildren: RootRouteChildren = {
   HistoricoMaterialRoute: HistoricoMaterialRoute,
   LoginRoute: LoginRoute,
   NovaDevolucaoRoute: NovaDevolucaoRoute,
+  PedidosZeladoriaRoute: PedidosZeladoriaRouteWithChildren,
   RelatoriosRoute: RelatoriosRoute,
   UsuariosRoute: UsuariosRoute,
 }

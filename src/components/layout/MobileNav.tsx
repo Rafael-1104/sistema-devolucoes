@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { navGroups } from "./Sidebar";
+import { isNavItemActive, navGroups } from "./navigation";
 import { cn } from "@/lib/utils";
 
 const items = navGroups.flatMap((g) => g.items);
@@ -11,7 +11,7 @@ export function MobileNav() {
   return (
     <div className="sticky top-16 z-10 flex gap-1 overflow-x-auto border-b border-border bg-card px-4 py-2 lg:hidden">
       {items.map((item) => {
-        const active = pathname === item.to;
+        const active = isNavItemActive(pathname, item.to);
         return (
           <Link
             key={item.to}
