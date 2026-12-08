@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleCheck,
+  Download,
   Loader2,
   RotateCw,
   Search,
@@ -38,9 +39,12 @@ import { useAuth } from "@/lib/auth";
 import {
   buscarPedidoEmAndamento,
   criarPedidoZeladoria,
+  baixarCsvPedidoZeladoria,
   listarItensDoPedido,
   listarMateriaisAtivosDaCategoria,
   listarPedidosEmAndamento,
+  montarCsvPedidoZeladoria,
+  registrarCsvPedidoZeladoria,
   salvarQuantidadesDoPedido,
   useCategoriasZeladoria,
   type StatusPedidoZeladoria,
@@ -95,6 +99,9 @@ function PedidosDaCategoria() {
   const [dialogoLimparAberto, setDialogoLimparAberto] = useState(false);
   const [criandoPedido, setCriandoPedido] = useState(false);
   const [erroCriacao, setErroCriacao] = useState<string | null>(null);
+  const [gerandoCsv, setGerandoCsv] = useState(false);
+  const [erroCsv, setErroCsv] = useState<string | null>(null);
+  const [sucessoCsv, setSucessoCsv] = useState<string | null>(null);
 
   const materiaisQuery = useQuery({
     queryKey: ["pedidos-zeladoria", "materiais", codigo],
@@ -134,6 +141,7 @@ function PedidosDaCategoria() {
   const salvamentoEmAndamentoRef = useRef<Promise<boolean> | null>(null);
   const descarregarAlteracoesRef = useRef<() => Promise<boolean>>(async () => true);
   const criacaoEmAndamentoRef = useRef(false);
+  const geracaoCsvEmAndamentoRef = useRef(false);
   const itensCarregadosParaRef = useRef<string | null>(null);
 
   const descarregarAlteracoes = useCallback(async (): Promise<boolean> => {
@@ -190,6 +198,9 @@ function PedidosDaCategoria() {
         await queryClient.invalidateQueries({
           queryKey: ["pedidos-zeladoria", "itens", idPedido],
         });
+        await queryClient.invalidateQueries({
+          queryKey: ["pedidos-zeladoria", "pedido", idPedido, codigo, usuarioId],
+        });
         return true;
       } catch (error) {
         if (pedidoAtualRef.current === idPedido) {
@@ -219,7 +230,7 @@ function PedidosDaCategoria() {
         salvamentoEmAndamentoRef.current = null;
       }
     }
-  }, [queryClient]);
+  }, [codigo, queryClient, usuarioId]);
 
   useEffect(() => {
     descarregarAlteracoesRef.current = descarregarAlteracoes;
@@ -277,6 +288,31 @@ function PedidosDaCategoria() {
     (material) => Number(quantidades[material.id] ?? 0) > 0,
   ).length;
   const existemQuantidades = Object.values(quantidades).some((value) => Number(value) > 0);
+  const quantidadesPendentes = useMemo(() => {
+    if (!itensQuery.data) return false;
+    const quantidadesSalvas = new Map(
+      itensQuery.data.map((item) => [item.materialId, item.quantidade]),
+    );
+    const idsMateriais = new Set([...quantidadesSalvas.keys(), ...Object.keys(quantidades)]);
+
+    return Array.from(idsMateriais).some(
+      (materialId) =>
+        Number(quantidades[materialId] ?? 0) !== (quantidadesSalvas.get(materialId) ?? 0),
+    );
+  }, [itensQuery.data, quantidades]);
+  const csvDesatualizado = Boolean(
+    pedidoQuery.data?.csvConteudoVersao !== null &&
+    pedidoQuery.data?.csvConteudoVersao !== undefined &&
+    (pedidoQuery.data.csvConteudoVersao !== pedidoQuery.data.conteudoVersao ||
+      quantidadesPendentes),
+  );
+  const podeGerarCsv =
+    Boolean(pedidoQuery.data) &&
+    ((itensQuery.data?.length ?? 0) > 0 || existemQuantidades) &&
+    !itensQuery.isLoading &&
+    !itensQuery.isError &&
+    !Object.keys(errosQuantidade).length &&
+    !gerandoCsv;
 
   function agendarSalvamento(atraso = 500) {
     if (temporizadorRef.current !== null) window.clearTimeout(temporizadorRef.current);
@@ -311,6 +347,8 @@ function PedidosDaCategoria() {
       return seguintes;
     });
     setQuantidades((anteriores) => ({ ...anteriores, [materialId]: valor }));
+    setErroCsv(null);
+    setSucessoCsv(null);
     pedidoPendenteRef.current = pedidoId;
     alteracoesPendentesRef.current.set(materialId, valor);
     setErroSalvamento(null);
@@ -356,6 +394,8 @@ function PedidosDaCategoria() {
       return seguintes;
     });
     setErrosQuantidade({});
+    setErroCsv(null);
+    setSucessoCsv(null);
     pedidoPendenteRef.current = pedidoId;
     for (const materialId of idsSelecionados) {
       alteracoesPendentesRef.current.set(materialId, "");
@@ -363,6 +403,90 @@ function PedidosDaCategoria() {
     setErroSalvamento(null);
     setEstadoSalvamento("saving");
     agendarSalvamento(0);
+  }
+
+  async function gerarCsv() {
+    const pedidoAtual = pedidoQuery.data;
+    if (
+      !pedidoId ||
+      !categoria ||
+      !pedidoAtual ||
+      geracaoCsvEmAndamentoRef.current ||
+      (pedidoAtual.status !== "em_montagem" && pedidoAtual.status !== "csv_gerado")
+    ) {
+      return;
+    }
+
+    geracaoCsvEmAndamentoRef.current = true;
+    setGerandoCsv(true);
+    setErroCsv(null);
+    setSucessoCsv(null);
+
+    try {
+      if (Object.keys(errosQuantidade).length > 0) {
+        throw new Error("Corrija as quantidades inválidas antes de gerar o CSV.");
+      }
+
+      const salvamentoConcluido = await descarregarAlteracoesRef.current();
+      if (!salvamentoConcluido) {
+        throw new Error(
+          "Não foi possível salvar as alterações pendentes. Corrija o erro de salvamento e tente novamente.",
+        );
+      }
+
+      const resultadoPedido = await pedidoQuery.refetch();
+      if (resultadoPedido.isError || !resultadoPedido.data) {
+        throw resultadoPedido.error ?? new Error("Não foi possível atualizar o pedido.");
+      }
+      const pedidoParaCsv = resultadoPedido.data;
+
+      if (pedidoParaCsv.status !== "em_montagem" && pedidoParaCsv.status !== "csv_gerado") {
+        throw new Error("Este pedido não está disponível para gerar CSV.");
+      }
+
+      const resultadoItens = await itensQuery.refetch();
+      if (resultadoItens.isError || !resultadoItens.data) {
+        throw resultadoItens.error ?? new Error("Não foi possível atualizar os itens do pedido.");
+      }
+
+      const conteudoCsv = montarCsvPedidoZeladoria(resultadoItens.data);
+      await registrarCsvPedidoZeladoria(pedidoParaCsv.id, pedidoParaCsv.conteudoVersao);
+      baixarCsvPedidoZeladoria(
+        pedidoParaCsv.identificador,
+        categoria.codigo,
+        categoria.nome,
+        conteudoCsv,
+      );
+
+      queryClient.setQueryData<typeof pedidoParaCsv>(
+        ["pedidos-zeladoria", "pedido", pedidoId, codigo, usuarioId],
+        (atual) =>
+          atual
+            ? {
+                ...atual,
+                status: "csv_gerado",
+                csvConteudoVersao: pedidoParaCsv.conteudoVersao,
+              }
+            : atual,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ["pedidos-zeladoria", "pedido", pedidoId, codigo, usuarioId],
+      });
+      setSucessoCsv("CSV registrado e download iniciado.");
+    } catch (error) {
+      const detalhe = mensagemErro(error);
+      if (detalhe.toLocaleLowerCase().includes("conteudo do pedido mudou")) {
+        await Promise.all([pedidoQuery.refetch(), itensQuery.refetch()]);
+        setErroCsv(
+          "O conteúdo do pedido mudou durante a geração. Os dados foram atualizados; gere o CSV novamente.",
+        );
+      } else {
+        setErroCsv(detalhe);
+      }
+    } finally {
+      geracaoCsvEmAndamentoRef.current = false;
+      setGerandoCsv(false);
+    }
   }
 
   const categoriaCarregando = categoriaQuery.isLoading;
@@ -437,7 +561,7 @@ function PedidosDaCategoria() {
                       <Button
                         type="button"
                         variant="outline"
-                        disabled={!existemQuantidades}
+                        disabled={!existemQuantidades || gerandoCsv}
                         onClick={() => setDialogoLimparAberto(true)}
                       >
                         <Trash2 />
@@ -445,6 +569,43 @@ function PedidosDaCategoria() {
                       </Button>
                     </div>
                   </div>
+                  <div className="flex flex-col gap-3 rounded-lg border border-border p-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div aria-live="polite">
+                      {pedidoQuery.data.csvConteudoVersao === null ? (
+                        <p className="text-sm text-muted-foreground">CSV ainda não gerado.</p>
+                      ) : csvDesatualizado ? (
+                        <p className="text-sm font-medium text-amber-700">
+                          CSV desatualizado. Gere novamente antes de vincular a RM.
+                        </p>
+                      ) : (
+                        <p className="text-sm font-medium text-emerald-700">CSV atualizado.</p>
+                      )}
+                    </div>
+                    <Button type="button" disabled={!podeGerarCsv} onClick={() => void gerarCsv()}>
+                      {gerandoCsv ? <Loader2 className="animate-spin" /> : <Download />}
+                      {gerandoCsv ? "Gerando CSV..." : "Gerar CSV"}
+                    </Button>
+                  </div>
+                  {csvDesatualizado && (
+                    <Alert>
+                      <AlertTitle>O CSV não corresponde à versão atual do pedido.</AlertTitle>
+                      <AlertDescription>
+                        As quantidades foram alteradas. Gere um novo arquivo antes de vincular a RM.
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {erroCsv && (
+                    <Alert variant="destructive">
+                      <AlertTitle>Não foi possível gerar o CSV.</AlertTitle>
+                      <AlertDescription>{erroCsv}</AlertDescription>
+                    </Alert>
+                  )}
+                  {sucessoCsv && (
+                    <Alert>
+                      <AlertTitle>CSV gerado</AlertTitle>
+                      <AlertDescription>{sucessoCsv}</AlertDescription>
+                    </Alert>
+                  )}
 
                   {materiaisQuery.isLoading ? (
                     <Carregando texto="Carregando materiais..." />
@@ -519,6 +680,7 @@ function PedidosDaCategoria() {
                                     inputMode="numeric"
                                     pattern="[0-9]*"
                                     maxLength={10}
+                                    disabled={gerandoCsv}
                                     value={quantidades[material.id] ?? ""}
                                     onChange={(event) =>
                                       alterarQuantidade(material.id, event.target.value)

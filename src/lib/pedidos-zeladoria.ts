@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { baixarCsv } from "@/lib/csv";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 
@@ -19,12 +20,15 @@ export interface PedidoZeladoria {
   id: string;
   identificador: string;
   status: StatusPedidoZeladoria;
+  conteudoVersao: number;
+  csvConteudoVersao: number | null;
   criadoEm: string;
   alteradoEm: string;
 }
 
 export interface ItemPedidoZeladoria {
   materialId: string;
+  codigoMaterialSnapshot: string;
   quantidade: number;
 }
 
@@ -68,6 +72,8 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
   const id = row["id"];
   const identificador = row["identificador"];
   const status = row["status"];
+  const conteudoVersao = row["conteudo_versao"];
+  const csvConteudoVersao = row["csv_conteudo_versao"];
   const criadoEm = row["criado_em"];
   const alteradoEm = row["alterado_em"];
 
@@ -75,13 +81,28 @@ function parsePedidoZeladoria(value: unknown): PedidoZeladoria {
     typeof id !== "string" ||
     typeof identificador !== "string" ||
     (status !== "em_montagem" && status !== "csv_gerado") ||
+    typeof conteudoVersao !== "number" ||
+    !Number.isSafeInteger(conteudoVersao) ||
+    conteudoVersao <= 0 ||
+    (csvConteudoVersao !== null &&
+      (typeof csvConteudoVersao !== "number" ||
+        !Number.isSafeInteger(csvConteudoVersao) ||
+        csvConteudoVersao <= 0)) ||
     typeof criadoEm !== "string" ||
     typeof alteradoEm !== "string"
   ) {
     throw new Error("O Supabase retornou um pedido com dados inválidos.");
   }
 
-  return { id, identificador, status, criadoEm, alteradoEm };
+  return {
+    id,
+    identificador,
+    status,
+    conteudoVersao,
+    csvConteudoVersao,
+    criadoEm,
+    alteradoEm,
+  };
 }
 
 function parseItemPedidoZeladoria(value: unknown): ItemPedidoZeladoria {
@@ -91,9 +112,11 @@ function parseItemPedidoZeladoria(value: unknown): ItemPedidoZeladoria {
 
   const row = value as Record<string, unknown>;
   const materialId = row["material_id"];
+  const codigoMaterialSnapshot = row["codigo_material_snapshot"];
   const quantidade = row["quantidade"];
   if (
     typeof materialId !== "string" ||
+    typeof codigoMaterialSnapshot !== "string" ||
     typeof quantidade !== "number" ||
     !Number.isSafeInteger(quantidade) ||
     quantidade <= 0
@@ -101,7 +124,7 @@ function parseItemPedidoZeladoria(value: unknown): ItemPedidoZeladoria {
     throw new Error("O Supabase retornou um item de pedido com dados inválidos.");
   }
 
-  return { materialId, quantidade };
+  return { materialId, codigoMaterialSnapshot, quantidade };
 }
 
 async function listarCategoriasAtivas(): Promise<CategoriaZeladoria[]> {
@@ -157,7 +180,9 @@ export async function listarPedidosEmAndamento(
 ): Promise<PedidoZeladoria[]> {
   const { data, error } = await supabase
     .from("zel_pedidos")
-    .select("id, identificador, status, criado_em, alterado_em")
+    .select(
+      "id, identificador, status, conteudo_versao, csv_conteudo_versao, criado_em, alterado_em",
+    )
     .eq("categoria_codigo", categoriaCodigo)
     .eq("criado_por", usuarioId)
     .in("status", ["em_montagem", "csv_gerado"])
@@ -174,7 +199,9 @@ export async function buscarPedidoEmAndamento(
 ): Promise<PedidoZeladoria> {
   const { data, error } = await supabase
     .from("zel_pedidos")
-    .select("id, identificador, status, criado_em, alterado_em")
+    .select(
+      "id, identificador, status, conteudo_versao, csv_conteudo_versao, criado_em, alterado_em",
+    )
     .eq("id", pedidoId)
     .eq("categoria_codigo", categoriaCodigo)
     .eq("criado_por", usuarioId)
@@ -194,7 +221,7 @@ export async function buscarPedidoEmAndamento(
 export async function listarItensDoPedido(pedidoId: string): Promise<ItemPedidoZeladoria[]> {
   const { data, error } = await supabase
     .from("zel_pedido_itens")
-    .select("material_id, quantidade")
+    .select("material_id, codigo_material_snapshot, quantidade")
     .eq("pedido_id", pedidoId);
 
   if (error) throw error;
@@ -205,7 +232,9 @@ export async function criarPedidoZeladoria(categoriaCodigo: number): Promise<Ped
   const { data, error } = await supabase
     .from("zel_pedidos")
     .insert({ categoria_codigo: categoriaCodigo })
-    .select("id, identificador, status, criado_em, alterado_em")
+    .select(
+      "id, identificador, status, conteudo_versao, csv_conteudo_versao, criado_em, alterado_em",
+    )
     .single();
 
   if (error) throw error;
@@ -254,6 +283,66 @@ export async function salvarQuantidadesDoPedido(
       .in("material_id", materiaisParaRemover);
     if (error) throw error;
   }
+}
+
+export async function registrarCsvPedidoZeladoria(
+  pedidoId: string,
+  conteudoVersao: number,
+): Promise<void> {
+  const { error } = await supabase.rpc("zel_registrar_csv", {
+    p_pedido_id: pedidoId,
+    p_versao_conteudo: conteudoVersao,
+  });
+  if (error) throw error;
+}
+
+export function montarCsvPedidoZeladoria(itens: ItemPedidoZeladoria[]): string {
+  const quantidadesPorCodigo = new Map<string, number>();
+
+  for (const item of itens) {
+    if (
+      typeof item.codigoMaterialSnapshot !== "string" ||
+      !item.codigoMaterialSnapshot.trim() ||
+      !Number.isSafeInteger(item.quantidade) ||
+      item.quantidade <= 0
+    ) {
+      continue;
+    }
+
+    const quantidadeTotal =
+      (quantidadesPorCodigo.get(item.codigoMaterialSnapshot) ?? 0) + item.quantidade;
+    if (!Number.isSafeInteger(quantidadeTotal) || quantidadeTotal > 2_147_483_647) {
+      throw new Error(
+        `A soma das quantidades do código ${item.codigoMaterialSnapshot} excede o limite permitido.`,
+      );
+    }
+    quantidadesPorCodigo.set(item.codigoMaterialSnapshot, quantidadeTotal);
+  }
+
+  if (quantidadesPorCodigo.size === 0) {
+    throw new Error("O pedido não possui itens válidos para gerar o CSV.");
+  }
+
+  const linhas = [
+    "Codigo;Quantidade",
+    ...Array.from(quantidadesPorCodigo, ([codigo, quantidade]) => `${codigo};${quantidade}`),
+  ];
+  return `${linhas.join("\r\n")}\r\n`;
+}
+
+export function baixarCsvPedidoZeladoria(
+  identificador: string,
+  categoriaCodigo: number,
+  categoriaNome: string,
+  conteudo: string,
+): void {
+  const nomeCategoria = categoriaNome
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const nomeArquivo = `${identificador}_${categoriaCodigo}_${nomeCategoria || categoriaCodigo}.csv`;
+  baixarCsv(nomeArquivo, conteudo);
 }
 
 export function useCategoriasZeladoria() {
