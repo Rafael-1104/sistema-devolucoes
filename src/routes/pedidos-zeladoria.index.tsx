@@ -1,10 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowUpRight, Loader2 } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Loader2, Settings2 } from "lucide-react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui-kit/PageSection";
 import { useCategoriasZeladoria } from "@/lib/pedidos-zeladoria";
+import { useAdministradorMateriais } from "@/lib/pedidos-zeladoria-materiais";
 
 export const Route = createFileRoute("/pedidos-zeladoria/")({
   head: () => ({
@@ -21,6 +22,7 @@ export const Route = createFileRoute("/pedidos-zeladoria/")({
 
 function PedidosZeladoria() {
   const query = useCategoriasZeladoria();
+  const administrador = useAdministradorMateriais();
   const categorias = query.data ?? [];
 
   return (
@@ -30,6 +32,16 @@ function PedidosZeladoria() {
           title="Categorias"
           description="Escolha a categoria para acessar seus pedidos."
           bodyClassName="p-5 sm:p-6"
+          action={
+            administrador.data === true ? (
+              <Button asChild variant="outline" size="sm">
+                <Link to="/pedidos-zeladoria/materiais">
+                  <Settings2 />
+                  Gerenciar materiais
+                </Link>
+              </Button>
+            ) : undefined
+          }
         >
           {query.isLoading ? (
             <div
@@ -83,6 +95,21 @@ function PedidosZeladoria() {
             </div>
           )}
         </Panel>
+        {administrador.isError && (
+          <Alert variant="destructive">
+            <AlertTitle>Não foi possível verificar o acesso administrativo.</AlertTitle>
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+              <span>
+                {administrador.error instanceof Error
+                  ? administrador.error.message
+                  : "Ocorreu um erro ao consultar a permissão administrativa."}
+              </span>
+              <Button variant="outline" onClick={() => void administrador.refetch()}>
+                Tentar novamente
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
       </div>
     </AppLayout>
   );
