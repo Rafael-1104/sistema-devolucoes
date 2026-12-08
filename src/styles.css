@@ -201,4 +201,39 @@
   .folha-impressao tr {
     break-inside: avoid;
   }
+
+  .assinaturas-pedido {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 12mm;
+    margin-top: 18mm;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .assinatura-pedido {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .assinatura-pedido__linha {
+    width: 75mm;
+    max-width: 100%;
+    height: 20mm;
+    border-bottom: 0.3mm solid #333;
+  }
+
+  .assinatura-pedido__identificacao {
+    margin: 2mm 0 0;
+    font-size: 9.5pt;
+    text-align: left;
+  }
+
+  .assinatura-pedido--direita .assinatura-pedido__linha {
+    margin-left: auto;
+  }
+
+  .assinatura-pedido--direita .assinatura-pedido__identificacao {
+    text-align: right;
+  }
 }

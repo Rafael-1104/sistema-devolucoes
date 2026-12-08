@@ -332,6 +332,16 @@ function FolhaImpressao({ pedido }: { pedido: DetalhePedidoFinalizadoZeladoria }
           ))}
         </tbody>
       </table>
+      <div className="assinaturas-pedido">
+        <div className="assinatura-pedido">
+          <div className="assinatura-pedido__linha" />
+          <p className="assinatura-pedido__identificacao">Assinatura do Solicitante</p>
+        </div>
+        <div className="assinatura-pedido assinatura-pedido--direita">
+          <div className="assinatura-pedido__linha" />
+          <p className="assinatura-pedido__identificacao">Assinatura do Almoxarifado</p>
+        </div>
+      </div>
     </div>,
     document.body,
   );
