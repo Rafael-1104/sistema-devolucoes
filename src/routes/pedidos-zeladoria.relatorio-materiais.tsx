@@ -1,8 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, FileText, Loader2, Printer } from "lucide-react";
+import { AlertCircle, ArrowLeft, FileText, Loader2, Printer } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -72,6 +72,12 @@ function RelatorioLevantamentoMateriais() {
       subtitle="Selecione uma ou mais categorias para gerar a prévia de impressão."
     >
       <div className="mx-auto max-w-[1200px] space-y-6">
+        <Button asChild variant="outline">
+          <Link to="/pedidos-zeladoria/">
+            <ArrowLeft />
+            Voltar
+          </Link>
+        </Button>
         <Panel
           title="Categorias"
           description="O relatório inclui os materiais ativos associados às categorias selecionadas."
@@ -103,9 +109,13 @@ function RelatorioLevantamentoMateriais() {
               <fieldset className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <legend className="sr-only">Categorias para o relatório</legend>
                 {categorias.map((categoria) => (
-                  <div
+                  <label
                     key={categoria.codigo}
-                    className="flex items-start gap-3 rounded-xl border border-border p-4 transition-colors hover:border-primary/40"
+                    className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors ${
+                      categoriasSelecionadas.includes(categoria.codigo)
+                        ? "border-primary bg-primary/5 ring-1 ring-primary/20"
+                        : "border-border hover:border-primary/40"
+                    }`}
                   >
                     <Checkbox
                       checked={categoriasSelecionadas.includes(categoria.codigo)}
@@ -122,7 +132,7 @@ function RelatorioLevantamentoMateriais() {
                         {categoria.nome}
                       </span>
                     </span>
-                  </div>
+                  </label>
                 ))}
               </fieldset>
               <div className="mt-5 flex flex-wrap items-center gap-3">

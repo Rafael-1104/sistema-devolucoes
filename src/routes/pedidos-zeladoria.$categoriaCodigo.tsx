@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/table";
 import { Panel } from "@/components/ui-kit/PageSection";
 import { useAuth } from "@/lib/auth";
+import { ordenarMateriaisPorDescricao } from "@/lib/pedidos-zeladoria-ordenacao";
 import {
   buscarPedidoEmAndamento,
   cancelarPedidoZeladoria,
@@ -315,7 +316,7 @@ function PedidosDaCategoria() {
 
   const materiaisFiltrados = useMemo(() => {
     const termo = pesquisa.trim().toLocaleLowerCase();
-    const materiais = materiaisQuery.data ?? [];
+    const materiais = ordenarMateriaisPorDescricao(materiaisQuery.data ?? []);
     if (!termo) return materiais;
 
     return materiais.filter(

@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { ordenarMateriaisPorDescricao } from "@/lib/pedidos-zeladoria-ordenacao";
 
 export const CODIGOS_CATEGORIAS_LEVANTAMENTO = [1008, 1009, 1010, 1011, 1012] as const;
 
@@ -98,19 +99,12 @@ export async function listarCategoriasLevantamento(): Promise<CategoriaLevantame
     .from("zel_categorias")
     .select("codigo, nome")
     .in("codigo", [...CODIGOS_CATEGORIAS_LEVANTAMENTO])
+    .eq("ativa", true)
     .order("codigo");
 
   if (error) throw error;
 
   const categorias = ((data ?? []) as unknown[]).map(parseCategoria);
-  const categoriasPorCodigo = new Map(categorias.map((categoria) => [categoria.codigo, categoria]));
-  const ausentes = CODIGOS_CATEGORIAS_LEVANTAMENTO.filter(
-    (codigo) => !categoriasPorCodigo.has(codigo),
-  );
-  if (ausentes.length > 0) {
-    throw new Error(`Não foi possível localizar as categorias ${ausentes.join(", ")} no catálogo.`);
-  }
-
   return categorias;
 }
 
@@ -162,9 +156,10 @@ export async function listarMateriaisAtivosDoLevantamento(
   const materiaisPorId = new Map(materiais.map((material) => [material.id, material]));
   return categorias.map((categoria) => ({
     ...categoria,
-    materiais: [...(idsPorCategoria.get(categoria.codigo) ?? [])]
-      .map((id) => materiaisPorId.get(id))
-      .filter((material): material is MaterialLevantamento => material !== undefined)
-      .sort((a, b) => a.codigo.localeCompare(b.codigo, undefined, { numeric: true })),
+    materiais: ordenarMateriaisPorDescricao(
+      [...(idsPorCategoria.get(categoria.codigo) ?? [])]
+        .map((id) => materiaisPorId.get(id))
+        .filter((material): material is MaterialLevantamento => material !== undefined),
+    ),
   }));
 }
